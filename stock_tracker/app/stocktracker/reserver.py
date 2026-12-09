@@ -9,7 +9,8 @@ Ablauf (best effort, über sichtbare Texte statt fester CSS-Klassen):
 5. Letzter Klick („Jetzt reservieren“ o. Ä.) – im Testlauf wird hier angehalten.
 
 Leitplanken:
-* nur der eine Artikel, Menge 1, nur der übergebene Markt
+* nur der eine Artikel, gewünschte Menge (höchstens 5), nur der übergebene Markt
+* Warenkorb muss vorher leer sein
 * bricht ab, sobald etwas nach Bezahlen aussieht („zahlungspflichtig“, „kaufen“ …)
 * bricht ab, wenn der Warenkorb mehr als einen Artikel enthält
 * jeder Schritt wird als Bildschirmfoto gespeichert
@@ -41,16 +42,38 @@ FINAL_RESERVE = re.compile(
     r"|reservierung\s+(absenden|abschicken|abschließen|bestätigen|abschliessen))",
     re.I,
 )
-NEXT_STEP = re.compile(r"^\s*(weiter|weiter zur reservierung|zur reservierung|zur kasse|weiter zur kasse)\s*$", re.I)
-FORBIDDEN = re.compile(r"(zahlungspflichtig|\bkaufen\b|\bjetzt bezahlen\b|\bbezahlen\b|bestellung abschicken|kostenpflichtig)", re.I)
+# Knopftexte aus OBIs Kassen-Code (Dezember 2026): forwardToReserve, forwardToCheckReservation,
+# forwardToPickup, forwardToLastStep. Absenden: reserveNow „Jetzt reservieren“.
+NEXT_STEP = re.compile(
+    r"^\s*(weiter|weiter zur reservierung|zur reservierung|reservierung prüfen|weiter zur abholung"
+    r"|weiter zum letzten schritt)\s*$",
+    re.I,
+)
+# Alles, was nach Bezahlen oder Lieferung aussieht: „Jetzt kaufen und reservieren“ (gemischter Warenkorb),
+# „Jetzt sicher zur Kasse“, „Weiter zu den Zahlarten“ …
+FORBIDDEN = re.compile(
+    r"(zahlungspflichtig|\bkaufen\b|\bjetzt bezahlen\b|\bbezahlen\b|bestellung abschicken|kostenpflichtig"
+    r"|zur kasse|zahlart|zahlungsart)",
+    re.I,
+)
+# Echt im Warenkorb: Knopf „Produktanzahl erhöhen“, Eingabefeld „Produktanzahl“
+QTY_INCREASE = re.compile(r"(produktanzahl erhöhen|menge erhöhen|anzahl erhöhen)", re.I)
+QTY_DECREASE = re.compile(r"(produktanzahl reduzieren|menge verringern|anzahl reduzieren)", re.I)
+QTY_INPUT = re.compile(r"^(produktanzahl|menge|anzahl)$", re.I)
+CART_PATH = "/buy/cart"  # /cart leitet dorthin um
 CONFIRMATION = re.compile(
     r"(reservierung.{0,60}(bestätigt|eingegangen|erfolgreich)|vielen dank für deine reservierung)",
     re.I | re.S,
 )
 CONSENT_LABEL = re.compile(r"(agb|geschäftsbedingungen|reservierungsbedingungen|datenschutz)", re.I)
 CONSENT_SKIP = re.compile(r"(newsletter|werbung|marketing|angebote|e-mail-informationen|kundenkonto anlegen|zahlungspflichtig)", re.I)
-CART_REMOVE = re.compile(r"^\s*(entfernen|löschen|artikel entfernen|aus dem warenkorb entfernen)\s*$", re.I)
+# Echt (Dez. 2026): aria-label „Entferne aus Warenkorb <Artikelname>“, data-ui-name="position-delete-button"
+CART_REMOVE = re.compile(r"^\s*(entfernen|löschen|artikel entfernen|aus dem warenkorb entfernen|entferne aus warenkorb\b.*)\s*$", re.I)
 CART_COUNT = re.compile(r"(\d+)\s+Artikel", re.I)
+
+
+class LoginRequired(Exception):
+    """OBI verlangt eine Anmeldung, aber in den Einstellungen ist kein Konto hinterlegt."""
 
 
 class Reserver:
@@ -63,14 +86,24 @@ class Reserver:
         self._lock = asyncio.Lock()
         self.chromium = os.environ.get("STOCKTRACKER_CHROMIUM") or None
 
-    async def reserve(self, product: dict[str, Any], store: StoreStock, dry_run: bool = True) -> dict[str, Any]:
+    async def reserve(
+        self, product: dict[str, Any], store: StoreStock, dry_run: bool = True, quantity: int = 1,
+    ) -> dict[str, Any]:
+        return await self._guarded(product, store, dry_run, max(1, min(int(quantity), 5)), login_only=False)
+
+    async def login_test(self) -> dict[str, Any]:
+        """Nur anmelden (nichts in den Warenkorb). Die Anmeldung bleibt im Browserprofil gespeichert."""
+        return await self._guarded({"article": "login"}, StoreStock("-", "Anmeldung", 0), True, 1, login_only=True)
+
+    async def _guarded(self, product: dict, store: StoreStock, dry_run: bool, qty: int, login_only: bool) -> dict:
         async with self._lock:
             ts = datetime.now().strftime("%Y%m%d-%H%M%S")
             shots = self.shots_root / f"{ts}_{product['article']}_{store.store_id}"
             shots.mkdir(parents=True, exist_ok=True)
-            run = _Run(self, product, store, dry_run, shots)
+            run = _Run(self, product, store, dry_run, shots, qty)
             try:
-                return await asyncio.wait_for(run.execute(), timeout=180)
+                job = run.login_check() if login_only else run.execute()
+                return await asyncio.wait_for(job, timeout=180)
             except asyncio.TimeoutError:
                 await run.shot("zeitlimit")
                 return run.result("error", "Zeitlimit (3 Min.) überschritten")
@@ -83,8 +116,10 @@ class Reserver:
 
 
 class _Run:
-    def __init__(self, owner: Reserver, product: dict, store: StoreStock, dry_run: bool, shots: Path):
+    def __init__(self, owner: Reserver, product: dict, store: StoreStock, dry_run: bool, shots: Path,
+                 quantity: int = 1):
         self.o = owner
+        self.qty = quantity
         self.p = product
         self.store = store
         self.dry_run = dry_run
@@ -156,13 +191,19 @@ class _Run:
         if not await pw.count() or not await pw.first.is_visible():
             return False
         if not (self.o.s.obi_email and self.o.s.obi_password):
-            raise RuntimeError("Login nötig, aber kein OBI-Konto in den Einstellungen hinterlegt")
+            raise LoginRequired()
         self.step("Login")
-        email = self.page.locator('input[type="email"], input[name*="mail" i], input[autocomplete="username"]')
+        # Nur im Formular des Passwortfelds suchen (die Seite hat weitere E-Mail-Felder und „Anmelden“-Knöpfe)
+        form = pw.first.locator("xpath=ancestor::form[1]")
+        scope = form if await form.count() else self.page
+        email = scope.locator('input[type="email"], input[name*="mail" i], input[autocomplete="username"]')
         await email.first.fill(self.o.s.obi_email)
         await pw.first.fill(self.o.s.obi_password)
-        await self.shot("login-ausgefuellt")
-        if not await self._click_first(re.compile(r"^(anmelden|einloggen|login|weiter)$", re.I), roles=("button",)):
+        # Bildschirmfoto erst nach dem Absenden (kein Foto der ausgefüllten Zugangsdaten)
+        submit = scope.get_by_role("button", name=re.compile(r"^\s*(anmelden|einloggen|login)\s*$", re.I))
+        if await submit.count() and await submit.first.is_visible():
+            await submit.first.click()
+        else:
             await pw.first.press("Enter")
         await self.page.wait_for_load_state("domcontentloaded")
         await self.page.wait_for_timeout(2500)
@@ -190,6 +231,60 @@ class _Run:
             except Exception:  # noqa: BLE001
                 continue
 
+    async def _cart_count(self, shot: str | None = None) -> int | None:
+        """Anzahl Artikel im Warenkorb (0 bei leerem Warenkorb, None wenn nicht erkennbar)."""
+        await self.page.goto(f"{self.o.base_url}{CART_PATH}", wait_until="domcontentloaded")
+        await self.page.wait_for_timeout(2000)
+        await self._accept_cookies()
+        if shot:
+            await self.shot(shot)
+        body = await self._visible_texts()
+        m = CART_COUNT.search(body)
+        if m:
+            return int(m.group(1))
+        if re.search(r"warenkorb ist (noch )?leer", body, re.I):
+            return 0
+        return None
+
+    async def _cart_positions(self) -> int:
+        """Anzahl Positionen im Warenkorb = sichtbare „Entfernen“-Knöpfe."""
+        buttons = self.page.get_by_role("button", name=CART_REMOVE)
+        n = 0
+        for i in range(await buttons.count()):
+            if await buttons.nth(i).is_visible():
+                n += 1
+        return n
+
+    async def _quantity_value(self) -> int | None:
+        box = self.page.get_by_role("spinbutton", name=QTY_INPUT)
+        if not await box.count():
+            return None
+        try:
+            return int(await box.first.input_value())
+        except (ValueError, TypeError):
+            return None
+
+    async def _set_quantity(self) -> None:
+        """Menge im Warenkorb auf self.qty bringen – nach jedem Klick warten, bis OBI die Zahl übernimmt.
+
+        OBI speichert jede Änderung per Abruf; wer zu früh erneut klickt, landet bei zu vielen Stück
+        (live beobachtet: 3 statt 2).
+        """
+        for _ in range(self.qty + 3):
+            current = await self._quantity_value()
+            if current is None or current == self.qty:
+                break
+            name = QTY_INCREASE if current < self.qty else QTY_DECREASE
+            btn = self.page.get_by_role("button", name=name)
+            if not await btn.count() or not await btn.first.is_visible() or not await btn.first.is_enabled():
+                break
+            await btn.first.click()
+            for _ in range(20):  # bis zu 10 s auf die neue Zahl warten
+                await self.page.wait_for_timeout(500)
+                if await self._quantity_value() != current:
+                    break
+        await self.page.wait_for_timeout(1000)
+
     async def _remove_from_cart(self) -> None:
         """Nach dem Testlauf den Artikel wieder entfernen (best effort).
 
@@ -197,7 +292,7 @@ class _Run:
         liegen und der nächste echte Lauf bräche mit „2 Artikel“ ab.
         """
         try:
-            await self.page.goto(f"{self.o.base_url}/cart", wait_until="domcontentloaded")
+            await self.page.goto(f"{self.o.base_url}{CART_PATH}", wait_until="domcontentloaded")
             await self.page.wait_for_timeout(1500)
             for _ in range(3):
                 buttons = self.page.get_by_role("button", name=CART_REMOVE)
@@ -225,7 +320,7 @@ class _Run:
         return proxy
 
     # ------------------------------------------------------------------ Ablauf
-    async def execute(self) -> dict[str, Any]:
+    async def _start(self) -> None:
         from playwright.async_api import async_playwright
 
         self._pw = await async_playwright().start()
@@ -241,9 +336,34 @@ class _Run:
         )
         self.page = self.ctx.pages[0] if self.ctx.pages else await self.ctx.new_page()
         self.page.set_default_timeout(15000)
+
+    async def login_check(self) -> dict[str, Any]:
+        if not (self.o.s.obi_email and self.o.s.obi_password):
+            return self.result("error", "Kein OBI-Konto in den Einstellungen hinterlegt")
+        await self._start()
+        self.step("Anmeldeseite öffnen")
+        await self.page.goto(f"{self.o.base_url}/login", wait_until="domcontentloaded")
+        await self.page.wait_for_timeout(2000)
+        await self._accept_cookies()
+        await self.shot("anmeldeseite")
+        if await self._login_if_needed():
+            self.step("Angemeldet")
+        else:
+            self.step("Kein Anmeldeformular – vermutlich schon angemeldet")
+        # Gegenprobe: noch einmal die Anmeldeseite – ohne Passwortfeld heißt angemeldet
+        await self.page.goto(f"{self.o.base_url}/login", wait_until="domcontentloaded")
+        await self.page.wait_for_timeout(2000)
+        await self.shot("gegenprobe")
+        pw = self.page.locator('input[type="password"]')
+        if await pw.count() and await pw.first.is_visible():
+            return self.result("error", "Anmeldung nicht bestätigt – Bildschirmfotos ansehen (Captcha? Bestätigungs-Mail?)")
+        return self.result("login_ok", "Anmeldung klappt und bleibt gespeichert")
+
+    async def execute(self) -> dict[str, Any]:
+        await self._start()
         url = self.p.get("url") or product_url(self.p["article"])
 
-        # 1. Produktseite
+        # 1. Produktseite – und zwar genau dieser Artikel
         self.step(f"Produktseite öffnen ({self.p['article']})")
         resp = await self.page.goto(url, wait_until="domcontentloaded")
         if resp is not None and resp.status in (404, 410, 503):
@@ -251,8 +371,15 @@ class _Run:
             return self.result("error", f"Produktseite offline (HTTP {resp.status})")
         await self._accept_cookies()
         await self.shot("produktseite")
+        if f"/p/{self.p['article']}" not in self.page.url:
+            return self.result("error", "Produktseite leitet auf einen anderen Artikel um – abgebrochen")
 
-        # 2. Markt setzen
+        # 2. Warenkorb muss leer sein (sonst landen fremde Artikel in der Reservierung)
+        count = await self._cart_count()
+        if count:
+            return self.result("error", f"Warenkorb enthält schon {count} Artikel – bitte leeren, abgebrochen")
+
+        # 3. Markt setzen
         self.step(f"Markt setzen: {self.store.name} ({self.store.store_id})")
         change = (
             f"{self.o.base_url}/api/disc/store/change?storeNumber={self.store.store_id}"
@@ -263,10 +390,13 @@ class _Run:
         await self._accept_cookies()
         await self.shot("markt-gesetzt")
 
-        # 3. Reservieren & Abholen + Warenkorb
+        # 4. Reservieren & Abholen, Menge, Warenkorb
         if await self._click_first(CHANNEL_RESERVE, roles=("radio", "button", "tab")):
             self.step("Kanal „Reservieren & Abholen“ gewählt")
             await self.page.wait_for_timeout(1000)
+        elif not CHANNEL_RESERVE.search(await self._visible_texts()):
+            await self.shot("kein-reservieren")
+            return self.result("error", "„Reservieren & Abholen“ wird für diesen Markt nicht angeboten")
         await self.shot("kanal")
         if not await self._click_first(ADD_TO_CART, roles=("button",)):
             return self.result("error", "Knopf „In den Warenkorb“ nicht gefunden")
@@ -274,23 +404,53 @@ class _Run:
         await self.page.wait_for_timeout(2500)
         await self.shot("warenkorb-overlay")
 
-        # 4. Warenkorb prüfen
-        await self.page.goto(f"{self.o.base_url}/cart", wait_until="domcontentloaded")
-        await self.page.wait_for_timeout(2000)
-        await self._accept_cookies()
-        await self.shot("warenkorb")
+        # 5. Warenkorb prüfen: genau eine Position (unsere), dann Menge setzen
+        count = await self._cart_count(shot="warenkorb")
+        positions = await self._cart_positions()
+        if positions > 1 or (positions == 0 and count is not None and count > self.qty):
+            return self.result("error", f"Warenkorb enthält {max(positions, count or 0)} Artikel – abgebrochen, bitte leeren")
+        if positions == 0 and count == 0:
+            return self.result("error", "Artikel ist nicht im Warenkorb angekommen")
         body = await self._visible_texts()
-        m = CART_COUNT.search(body)
-        if m and int(m.group(1)) > 1:
-            return self.result("error", f"Warenkorb enthält {m.group(1)} Artikel – abgebrochen, bitte leeren")
         name = (self.p.get("name") or "")[:25]
         if name and name.lower() not in body.lower():
             self.step("Hinweis: Produktname im Warenkorb nicht gefunden")
+        actual = count or 1
+        if self.qty > 1:
+            await self._set_quantity()
+            # neu laden: „N Artikel zur Abholung“ zählt bei OBI die Stück
+            actual = await self._cart_count(shot="warenkorb-menge") or await self._quantity_value() or 1
+            if actual > self.qty:
+                await self._remove_from_cart()
+                return self.result("error", f"Menge ließ sich nicht sicher setzen ({actual} statt {self.qty}) – abgebrochen")
+            if actual < self.qty:
+                self.step(f"Hinweis: nur {actual} statt {self.qty} Stück im Warenkorb")
+            else:
+                self.step(f"Menge auf {actual} gesetzt")
+        qty_text = f"{actual}× " if actual > 1 else ""
 
-        # 5. Durch die Reservierung klicken
+        # 6. Durch die Reservierung klicken
         for attempt in range(8):
-            await self._login_if_needed()
+            try:
+                await self._login_if_needed()
+            except LoginRequired:
+                await self.shot("anmeldung")
+                if self.dry_run:
+                    self.step("Testlauf: Anmeldeseite erreicht, kein OBI-Konto hinterlegt")
+                    await self._remove_from_cart()
+                    return self.result("dry_run_login", "Testlauf bis zur Anmeldung – für den Rest OBI-Konto eintragen")
+                return self.result("error", "Login nötig, aber kein OBI-Konto in den Einstellungen hinterlegt")
             await self._check_consents()
+
+            # Sicherheitsstopp zuerst: sieht etwas nach Bezahlen aus, wird nichts geklickt
+            buttons = self.page.get_by_role("button", name=FORBIDDEN)
+            for i in range(await buttons.count()):
+                if await buttons.nth(i).is_visible():
+                    label = (await buttons.nth(i).inner_text()).strip()
+                    await self.shot("stopp-zahlung")
+                    if self.dry_run:
+                        await self._remove_from_cart()
+                    return self.result("error", f"Abbruch: Schritt „{label}“ sieht nach Bezahlen aus")
 
             final = self.page.get_by_role("button", name=FINAL_RESERVE)
             if await final.count() and await final.first.is_visible():
@@ -298,7 +458,7 @@ class _Run:
                 if self.dry_run:
                     self.step("Testlauf: vor dem letzten Klick angehalten")
                     await self._remove_from_cart()
-                    return self.result("dry_run_ok", f"Testlauf bis zum letzten Klick ({self.store.name})")
+                    return self.result("dry_run_ok", f"Testlauf bis zum letzten Klick ({qty_text}{self.store.name})")
                 self.step("Letzter Klick: Reservierung absenden")
                 await final.first.click()
                 await self.page.wait_for_load_state("domcontentloaded")
@@ -306,19 +466,13 @@ class _Run:
                 await self.shot("abgesendet")
                 body = await self._visible_texts()
                 if CONFIRMATION.search(body):
-                    return self.result("reserved", f"Reserviert in {self.store.name}")
+                    return self.result("reserved", f"Reserviert: {qty_text}{self.store.name}")
                 return self.result("unclear", "Abgesendet, aber keine Bestätigung erkannt – bitte im Konto prüfen")
-
-            # Sicherheitsstopp: sieht nach Bezahlen aus?
-            buttons = self.page.get_by_role("button", name=FORBIDDEN)
-            for i in range(await buttons.count()):
-                if await buttons.nth(i).is_visible():
-                    label = (await buttons.nth(i).inner_text()).strip()
-                    await self.shot("stopp-zahlung")
-                    return self.result("error", f"Abbruch: Schritt „{label}“ sieht nach Bezahlen aus")
 
             if not await self._click_first(NEXT_STEP, roles=("button", "link")):
                 await self.shot(f"kein-weiter-{attempt}")
+                if self.dry_run:
+                    await self._remove_from_cart()
                 return self.result("error", "Nächster Schritt nicht gefunden")
             self.step(f"Weiter (Schritt {attempt + 1})")
             await self.page.wait_for_load_state("domcontentloaded")

@@ -33,6 +33,7 @@ class StoreStock:
     quantity: int
     distance_km: float | None = None
     reservable: bool | None = None
+    price: float | None = None
 
     @property
     def available(self) -> bool:

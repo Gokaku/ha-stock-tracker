@@ -33,7 +33,11 @@ async def main(options: Path, data: Path, port: int, no_tracker: bool) -> None:
     if settings.proxy_url:
         from aiohttp_socks import ProxyConnector
 
-        connector = ProxyConnector.from_url(settings.proxy_url)
+        try:
+            connector = ProxyConnector.from_url(settings.proxy_url)
+        except Exception as err:  # noqa: BLE001
+            # Nicht ohne Proxy weiterlaufen (sonst ginge alles über die eigene IP), Passwort nicht loggen
+            raise SystemExit(f"Proxy-Angabe ungültig ({type(err).__name__}) – bitte in der Konfiguration prüfen")
         log.info("Abrufe laufen über den eingetragenen Proxy")
     # trust_env: übernimmt HTTP(S)_PROXY aus der Umgebung, falls kein eigener Proxy gesetzt ist
     async with aiohttp.ClientSession(cookie_jar=jar, connector=connector,

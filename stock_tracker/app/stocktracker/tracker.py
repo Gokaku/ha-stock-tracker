@@ -19,6 +19,9 @@ _LOG = logging.getLogger(__name__)
 
 MAX_BACKOFF_SECONDS = 1800
 MAX_SNAPSHOTS = 300
+ALARM_COOLDOWN = timedelta(minutes=10)   # kein zweiter lauter Alarm für dasselbe Signal
+MIN_ONLINE_GAP = 20.0                     # „Jetzt prüfen“ darf OBI nicht im Sekundentakt abfragen
+MIN_MARKET_GAP = 60.0
 
 
 # ----------------------------------------------------------- reine Logik (getestet)
@@ -40,6 +43,10 @@ def next_delay(
     return max(10.0, base * jitter)
 
 
+def euro(value: float) -> str:
+    return f"{value:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
+
+
 def online_available(state: str | None) -> bool:
     return state == OnlineState.BESTELLBAR.value
 
@@ -52,6 +59,24 @@ def effective_price(price: float | None, discount_pct: float | None) -> float | 
     if price is None:
         return None
     return round(price * (1 - (discount_pct or 0) / 100), 2)
+
+
+def wanted_quantity(p: dict, price: float | None) -> int:
+    """Gewünschte Menge: mehr Stück, wenn der Preis (ohne Rabatt) bis zur Preisgrenze liegt."""
+    limit = p.get("bulk_max_price")
+    bulk = int(p.get("bulk_quantity") or 1)
+    if limit and price is not None and price <= limit and bulk > 1:
+        return min(bulk, 5)
+    return 1
+
+
+def pick_store(available: list, qty: int):
+    """Nächster Markt mit genug Bestand für die ganze Menge, sonst der nächste überhaupt."""
+    for s in available:
+        if s.quantity >= qty:
+            return s, qty
+    best = available[0]
+    return best, max(1, min(qty, best.quantity))
 
 
 # ---------------------------------------------------------------------- Tracker
@@ -80,21 +105,34 @@ class Tracker:
         self._published: dict[str, tuple] = {}
         self._reserve_tasks: set[asyncio.Task] = set()
         self._published_at = datetime.now(timezone.utc)
+        self._wake_market = asyncio.Event()
+        self._last_alarm: dict[tuple[int, str], datetime] = {}
+        self._reserving: set[int] = set()
+        self._last_online_run = 0.0
+        self._last_market_run = 0.0
         self.blocked_until: datetime | None = None
         self.block_reason: str | None = None
 
     # ------------------------------------------------------------- Steuerung
     def check_now(self) -> None:
         self._wake.set()
+        self._wake_market.set()
 
     async def run(self) -> None:
         await asyncio.gather(self._online_loop(), self._market_loop())
 
-    async def _sleep(self, seconds: float) -> None:
+    @staticmethod
+    async def _sleep_or_wake(event: asyncio.Event, seconds: float, last_run: float, min_gap: float) -> None:
+        """Schlafen, bis die Zeit um ist oder „Jetzt prüfen“ gedrückt wird – aber nie kürzer als min_gap."""
+        loop = asyncio.get_running_loop()
         try:
-            await asyncio.wait_for(self._wake.wait(), timeout=seconds)
+            await asyncio.wait_for(event.wait(), timeout=seconds)
         except asyncio.TimeoutError:
             pass
+        event.clear()
+        gap = min_gap - (loop.time() - last_run)
+        if gap > 0:
+            await asyncio.sleep(gap)
 
     # ------------------------------------------------------------- Sperre
     def is_blocked(self, now: datetime | None = None) -> bool:
@@ -134,6 +172,7 @@ class Tracker:
     async def _online_loop(self) -> None:
         while True:
             await self._wait_if_blocked()
+            self._last_online_run = asyncio.get_running_loop().time()
             try:
                 await self.check_online()
                 self.online_errors = 0
@@ -151,14 +190,14 @@ class Tracker:
                 _LOG.exception("Unerwarteter Fehler in der Online-Prüfung")
             delay = next_delay(self.s, datetime.now(), self.online_errors)
             self.next_online = datetime.now(timezone.utc) + timedelta(seconds=delay)
-            await self._sleep(delay)
-            self._wake.clear()
+            await self._sleep_or_wake(self._wake, delay, self._last_online_run, MIN_ONLINE_GAP)
 
     async def _market_loop(self) -> None:
         await asyncio.sleep(5)
         while True:
             await self._wait_if_blocked()
             if self.s.market_stock_enabled and self.s.postal_code:
+                self._last_market_run = asyncio.get_running_loop().time()
                 try:
                     await self.check_markets()
                     self.market_errors = 0
@@ -174,7 +213,7 @@ class Tracker:
                     _LOG.exception("Unerwarteter Fehler beim Marktbestand")
             delay = next_delay(self.s, datetime.now(), self.market_errors, market=True)
             self.next_market = datetime.now(timezone.utc) + timedelta(seconds=delay)
-            await asyncio.sleep(delay)
+            await self._sleep_or_wake(self._wake_market, delay, self._last_market_run, MIN_MARKET_GAP)
 
     # -------------------------------------------------------- Online-Prüfung
     async def _observe_online(self, products: list[dict]) -> dict[int, tuple[OnlineObservation, str]]:
@@ -189,10 +228,21 @@ class Tracker:
             if query:
                 tiles, html = await self.client.search(query)
             for p in group:
+                # Nur die exakte Artikelnummer zählt – andere Angebote in derselben Suche
+                # (z. B. die kleinere „Cool“-Variante eines Marktplatz-Händlers) werden ignoriert.
                 obs = tiles.get(p["article"])
                 raw = html
-                if obs is None:
-                    obs, raw = await self.client.product_page(p["article"], p.get("url"))
+                if obs is None or obs.state == OnlineState.UNBEKANNT:
+                    try:
+                        obs, raw = await self.client.product_page(p["article"], p.get("url"))
+                    except FetchError as err:
+                        if err.blocked or len(products) == 1:
+                            raise
+                        # nur dieses Produkt betroffen – die anderen trotzdem auswerten
+                        _LOG.warning("Produktseite %s: %s", p["article"], err)
+                        self.db.save_status(p["id"], last_error=str(err))
+                        await self._update_blind(p["id"], p, reason=str(err))
+                        continue
                 out[p["id"]] = (obs, raw)
         return out
 
@@ -220,6 +270,14 @@ class Tracker:
 
     async def _apply_online(self, p: dict, prev: dict, obs: OnlineObservation, raw: str) -> None:
         pid = p["id"]
+        if obs.state == OnlineState.UNBEKANNT and prev.get("online_state") not in (None, OnlineState.UNBEKANNT.value):
+            # Kein Signal ist kein Zustandswechsel: letzten bekannten Zustand behalten, sonst
+            # gäbe es bei „bestellbar → unbekannt → bestellbar“ einen zweiten Alarm.
+            self.db.save_status(pid, evidence=obs.evidence, source=obs.source,
+                                last_check=now_iso(), last_error=None)
+            await self._update_blind(pid, p, reason=obs.evidence)
+            await self.publish(pid)
+            return
         changed = prev.get("online_state") != obs.state.value
         updates: dict[str, Any] = {
             "online_state": obs.state.value,
@@ -259,12 +317,16 @@ class Tracker:
         if p.get("max_price") and price and price > p["max_price"]:
             self.db.add_event(p["id"], "info", "Bestellbar, aber über Wunschpreis", {"price": price})
             return
+        if not self._alarm_allowed(p["id"], "online"):
+            self.db.add_event(p["id"], "info", "Wieder bestellbar (Alarm vor Kurzem schon gesendet)", None)
+            return
         eff = effective_price(price, p.get("discount_pct"))
-        msg = "Jetzt online bestellbar"
+        qty = wanted_quantity(p, price)
+        msg = f"Jetzt {qty} Stück bestellen" if qty > 1 else "Jetzt online bestellbar"
         if price:
-            msg += f" – {price:.2f} €".replace(".", ",")
+            msg += f" – {euro(price)} €"
             if p.get("discount_pct"):
-                msg += f" (mit Rabatt {eff:.2f} €)".replace(".", ",")
+                msg += f" (mit Rabatt {euro(eff)} €)"
         await self.notifier.push(f"{name} bei OBI verfügbar!", msg, p.get("url") or obs.url,
                                  critical=True, tag=f"stock-{p['article']}")
         self.db.add_event(p["id"], "alarm", "Push: online bestellbar", {"price": price})
@@ -293,7 +355,7 @@ class Tracker:
         now_avail = bool(available)
         changed = bool(prev.get("market_available")) != now_avail
         stores = [
-            {"id": s.store_id, "name": s.name, "qty": s.quantity, "km": s.distance_km}
+            {"id": s.store_id, "name": s.name, "qty": s.quantity, "km": s.distance_km, "price": s.price}
             for s in obs.within(self.s.radius_km)
         ]
         updates: dict[str, Any] = {
@@ -318,42 +380,66 @@ class Tracker:
 
     async def _alarm_market(self, p: dict, available: list) -> None:
         name = p.get("name") or p["article"]
-        best = available[0]
+        price = available[0].price or self.db.status(p["id"]).get("price")
+        if p.get("max_price") and price and price > p["max_price"]:
+            self.db.add_event(p["id"], "info", "Im Markt, aber über Wunschpreis", {"price": price})
+            return
+        if not self._alarm_allowed(p["id"], "market"):
+            self.db.add_event(p["id"], "info", "Wieder im Markt (Alarm vor Kurzem schon gesendet)", None)
+            return
+        qty = wanted_quantity(p, price)
+        best, qty_here = pick_store(available, qty)
         dist = f" ({best.distance_km:.0f} km)" if best.distance_km is not None else ""
         more = f" und {len(available) - 1} weitere" if len(available) > 1 else ""
         will_reserve = (
             self.s.auto_reserve_enabled and p.get("auto_reserve") and self.reserver is not None
             and (not p.get("reserved_at") or self.s.auto_reserve_dry_run)
         )
-        price = self.db.status(p["id"]).get("price")
-        if p.get("max_price") and price and price > p["max_price"]:
-            will_reserve = False
         msg = f"{best.name}{dist}: {best.quantity} Stück{more}."
+        if price:
+            msg += f" {euro(price)} €."
+        if qty > 1:
+            msg += f" Ziel: {qty} Stück" + ("." if qty_here >= qty else f", dort nur {qty_here}.")
         if will_reserve:
-            msg += " Auto-Reservierung startet" + (" (Testlauf)." if self.s.auto_reserve_dry_run else ".")
+            msg += f" Auto-Reservierung ({qty_here} Stück) startet" + (
+                " (Testlauf)." if self.s.auto_reserve_dry_run else ".")
         await self.notifier.push(f"{name} im Markt verfügbar!", msg, p.get("url"),
                                  critical=True, tag=f"stock-{p['article']}-markt")
         self.db.add_event(p["id"], "alarm", "Push: im Markt verfügbar", {"store": best.name})
-        if will_reserve:
-            task = asyncio.create_task(self.reserve(p, available))
+        if will_reserve and p["id"] not in self._reserving:
+            task = asyncio.create_task(self.reserve(p, available, quantity=qty))
             self._reserve_tasks.add(task)
             task.add_done_callback(self._reserve_tasks.discard)
 
-    async def reserve(self, p: dict, stores: list, dry_run: bool | None = None) -> dict:
-        """Reservierung in den nächstgelegenen Märkten versuchen (nacheinander)."""
+    async def reserve(self, p: dict, stores: list, dry_run: bool | None = None, quantity: int = 1) -> dict:
+        """Genau ein Reservierungsversuch im nächsten Markt mit genug Bestand."""
         if self.reserver is None:
             return {"result": "error", "message": "Reservierung nicht verfügbar"}
+        if not stores:
+            return {"result": "error", "message": "Kein Markt mit Bestand"}
+        if p["id"] in self._reserving:
+            return {"result": "error", "message": "Für dieses Produkt läuft schon eine Reservierung"}
         dry = self.s.auto_reserve_dry_run if dry_run is None else dry_run
-        # Nur ein Versuch im nächstgelegenen Markt: ein zweiter Markt könnte zu einer
-        # doppelten Reservierung führen (z. B. nach "unklar") und landet im selben Warenkorb.
-        store = stores[0]
-        last = await self.reserver.reserve(p, store, dry_run=dry)
+        fresh = self.db.product(p["id"]) or p
+        if not dry and fresh.get("reserved_at"):
+            return {"result": "error", "message": "Schon reserviert – keine zweite Reservierung"}
+        self._reserving.add(p["id"])
+        try:
+            return await self._reserve(fresh, stores, dry, quantity)
+        finally:
+            self._reserving.discard(p["id"])
+
+    async def _reserve(self, p: dict, stores: list, dry: bool, quantity: int) -> dict:
+        # Nur ein Versuch: ein zweiter Markt könnte zu einer doppelten Reservierung führen
+        # (z. B. nach "unklar") und landet im selben Warenkorb.
+        store, qty = pick_store(stores, quantity)
+        last = await self.reserver.reserve(p, store, dry_run=dry, quantity=qty)
         self.db.add_reservation(
             product_id=p["id"], article=p["article"], store_id=store.store_id,
             store_name=store.name, dry_run=int(dry), result=last["result"],
             message=last.get("message"), shots_dir=last.get("shots_dir"),
         )
-        self.db.add_event(p["id"], "reserve", f"Reservierung {last['result']}: {store.name}",
+        self.db.add_event(p["id"], "reserve", f"Reservierung {last['result']}: {qty}× {store.name}",
                           {k: v for k, v in last.items() if k != "steps"})
         result = last.get("result")
         name = p.get("name") or p["article"]
@@ -366,15 +452,34 @@ class Tracker:
         elif result == "reserved":
             await self.notifier.push(f"{name} reserviert!", last.get("message", ""), p.get("url"),
                                      critical=True, tag=f"stock-{p['article']}-res")
-        elif result == "dry_run_ok":
-            await self.notifier.push(f"Testlauf erfolgreich: {name}",
-                                     "Bis kurz vor dem letzten Klick durchgelaufen. Jetzt selbst reservieren!",
+        elif result in ("dry_run_ok", "dry_run_login"):
+            await self.notifier.push(f"Testlauf: {name}",
+                                     f"{last.get('message', '')}. Jetzt selbst reservieren!",
                                      p.get("url"), critical=False, tag=f"stock-{p['article']}-res")
         else:
             await self.notifier.push(f"Reservierung fehlgeschlagen: {name}",
                                      f"{last.get('message', 'Unbekannter Fehler')} – bitte selbst reservieren!",
                                      p.get("url"), critical=True, tag=f"stock-{p['article']}-res")
         return last
+
+    def _alarm_allowed(self, pid: int, kind: str) -> bool:
+        now = datetime.now(timezone.utc)
+        last = self._last_alarm.get((pid, kind))
+        if last and now - last < ALARM_COOLDOWN:
+            return False
+        self._last_alarm[(pid, kind)] = now
+        return True
+
+    async def login_test(self) -> dict:
+        if self.reserver is None:
+            return {"result": "error", "message": "Reservierung nicht verfügbar"}
+        res = await self.reserver.login_test()
+        self.db.add_reservation(
+            product_id=None, article="-", store_id="-", store_name="Anmeldung testen", dry_run=1,
+            result=res["result"], message=res.get("message"), shots_dir=res.get("shots_dir"),
+        )
+        self.db.add_event(None, "info", f"Anmeldung testen: {res.get('message', '')}", None)
+        return res
 
     # ------------------------------------------------------- Tracker blind
     async def _update_blind_all(self, error: str) -> None:

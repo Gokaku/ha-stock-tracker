@@ -168,3 +168,4 @@ h1 { font-size: 28px; font-weight: 700; letter-spacing: -0.01em; }
 .foot { color: var(--text-2); font-size: 13px; text-align: center; margin-top: 8px; }
 
 @media (max-width: 380px) { .value { font-size: 34px; } .identity h2 { font-size: 22px; } }
+.block-help { display: block; color: var(--text-2); font-size: 13px; margin: -6px 0 14px; }

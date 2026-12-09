@@ -111,3 +111,18 @@ async def test_numbers_are_bounded(client):
     if r.status == 200:
         p = (await (await client.get("/api/state")).json())["products"][0]
         assert p["discount_pct"] <= 100 and p["max_price"] is None
+
+
+async def test_bulk_fields(client):
+    r = await client.post("/api/products", json={"input": "8620890", "bulk_max_price": "900", "bulk_quantity": "2"})
+    pid = (await r.json())["id"]
+    p = (await (await client.get("/api/state")).json())["products"][0]
+    assert p["bulk_max_price"] == 900 and p["bulk_quantity"] == 2
+    r = await client.patch(f"/api/products/{pid}", json={"bulk_quantity": "50", "bulk_max_price": ""})
+    p = (await (await client.get("/api/state")).json())["products"][0]
+    assert p["bulk_quantity"] == 2 and p["bulk_max_price"] is None   # 50 ungültig -> Standard
+
+
+async def test_login_test_without_reserver(client):
+    r = await client.post("/api/login-test", json={})
+    assert r.status == 200 and (await r.json())["result"] == "error"

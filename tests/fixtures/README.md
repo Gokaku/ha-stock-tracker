@@ -2,7 +2,7 @@
 
 | Datei | Herkunft |
 |---|---|
-| `obi_search_portasplit.html` | Echte OBI-Suchseite (Dez. 2026), auf die Produktkacheln gekürzt |
+| `obi_search_portasplit.html` | Echte OBI-Suchseite „portasplit“ (Dez. 2026, mit der Cool-Variante 2191158911022), auf die Produktkacheln gekürzt |
 | `obi_search_klimaanlage_mixed.html` | Echte OBI-Suchseite, gekürzt auf eine bestellbare und eine nicht bestellbare Kachel |
 | `obi_pdp_instore_only.html` | Echte OBI-Produktseite, gekürzt auf JSON-LD und Nuxt-Payload |
 | `obi_pdp_error_503.html` | Echte Antwort der Midea-Produktseite (HTTP 503) |

@@ -347,6 +347,7 @@ def parse_store_availability(article: str, data: Any) -> StoreObservation:
         except (TypeError, ValueError):
             qty = 0
         reservable = s.get("reservable")
+        price = s.get("price")
         stores.append(
             StoreStock(
                 store_id=str(s.get("pickupId", "")).zfill(3),
@@ -354,6 +355,7 @@ def parse_store_availability(article: str, data: Any) -> StoreObservation:
                 quantity=qty,
                 distance_km=_distance_km(s),
                 reservable=reservable if isinstance(reservable, bool) else None,
+                price=float(price) if isinstance(price, (int, float)) and price > 0 else None,
             )
         )
     return StoreObservation(

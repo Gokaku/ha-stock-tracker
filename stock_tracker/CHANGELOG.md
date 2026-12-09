@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.4.0
+
+Reservierung live auf obi.de geprüft (Testlauf ohne Konto bis zur Anmeldung), zweites Review.
+
+- **Mehrere Stück bei gutem Preis:** pro Produkt „Mehr Stück bis Preis“ und „Stückzahl“ (z. B. 2 Stück bis 900 €)
+- **Anmeldung testen:** meldet sich mit dem OBI-Konto an, ohne etwas in den Warenkorb zu legen; die Anmeldung bleibt gespeichert
+- Reservierung nutzt OBIs echte Knopftexte („Weiter zur Reservierung“, „Reservierung prüfen“, „Jetzt reservieren“) und den Warenkorb unter `/buy/cart`
+- Menge wird im Warenkorb gesetzt und nachgeprüft; zu viele Stück → Abbruch (live gefunden: zu schnelles Klicken ergab 3 statt 2)
+- Warenkorb muss vorher leer sein, Abbruch bei Umleitung auf einen anderen Artikel oder ohne „Reservieren & Abholen“
+- Testlauf ohne Konto endet sauber an der Anmeldung; Warenkorb wird danach geleert (echter Entfernen-Knopf)
+- Anmeldung nur im Formular des Passwortfelds, kein Bildschirmfoto der ausgefüllten Zugangsdaten
+- Nur die exakte Artikelnummer zählt; ähnliche Angebote (z. B. PortaSplit Cool) werden ignoriert, mit echter Suchseite getestet
+- Kachel ohne Status → Produktseite als Ersatz; „unbekannt“ überschreibt den letzten Zustand nicht mehr (kein zweiter Alarm)
+- Alarm höchstens alle 10 Minuten pro Produkt und Art, auch wenn es hin- und herspringt
+- Fehler bei einem Produkt stoppen die Prüfung der anderen nicht mehr
+- Marktpreis wird gelesen und für Wunschpreis und Stückzahl genutzt; über Wunschpreis kein Markt-Alarm
+- „Jetzt prüfen“ höchstens alle 20 s (Markt 60 s), prüft jetzt auch den Marktbestand
+- Keine parallele oder zweite echte Reservierung desselben Produkts
+- Ungültige Proxy-Angabe stoppt das Add-on, statt ungeschützt direkt zu laufen
+- Alte Datenbanken werden automatisch nachgerüstet, unsichere Links entfernt
+
 ## 0.3.0
 
 Geprüft gegen die echte OBI-Seite, dazu ein Fehler- und Sicherheits-Review.

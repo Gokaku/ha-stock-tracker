@@ -11,6 +11,8 @@
     return today ? d.toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit", second: "2-digit" })
       : d.toLocaleString("de-DE", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
   };
+  // Nur echte OBI-Links öffnen
+  const obiUrl = (u) => (typeof u === "string" && u.startsWith("https://www.obi.de/")) ? u : "";
   const ago = (iso) => {
     if (!iso) return "noch nie";
     const s = Math.max(0, Math.round((Date.now() - new Date(iso).getTime()) / 1000));
@@ -33,7 +35,8 @@
     unbekannt: { text: "Status unbekannt", cls: "warn" },
   };
   const RES = {
-    reserved: "Reserviert", dry_run_ok: "Testlauf ok", error: "Fehlgeschlagen", unclear: "Unklar",
+    reserved: "Reserviert", dry_run_ok: "Testlauf ok", dry_run_login: "Testlauf bis Anmeldung",
+    login_ok: "Anmeldung ok", error: "Fehlgeschlagen", unclear: "Unklar",
   };
 
   let data = null;
@@ -99,7 +102,8 @@
     const price = st.price;
     const discount = p.discount_pct ? `Mit Rabatt (${num(p.discount_pct, 1)} %): ${eur(p.effective_price)} €` : "";
     const target = p.max_price ? `Wunschpreis ${eur(p.max_price)} €` : "";
-    const note = [discount, target].filter(Boolean).join(" · ");
+    const bulk = p.bulk_max_price ? `${p.bulk_quantity || 2} Stück bis ${eur(p.bulk_max_price)} €` : "";
+    const note = [discount, target, bulk].filter(Boolean).join(" · ");
     const marketsOn = data.settings.market_stock_enabled && data.settings.postal_code_set;
 
     return `
@@ -118,7 +122,7 @@
         ${note ? `<span class="price-note">${esc(note)}</span>` : ""}
       </div>
 
-      <button class="main-action" type="button" data-open="${esc(p.url || "")}" ${p.url ? "" : "disabled"}>
+      <button class="main-action" type="button" data-open="${esc(obiUrl(p.url))}" ${obiUrl(p.url) ? "" : "disabled"}>
         Bei OBI öffnen
       </button>
 
@@ -204,7 +208,8 @@
           <span class="chip ${s.notify_service ? "on" : ""}">${s.notify_service ? "notify." + esc(s.notify_service) : "kein Notify-Dienst"}</span>
           <span class="chip ${s.auto_reserve_enabled ? "on" : ""}">Auto-Reservierung ${s.auto_reserve_enabled ? (s.auto_reserve_dry_run ? "Testlauf" : "scharf") : "aus"}</span>
         </div>
-        <div class="btn-row"><button class="pill" type="button" id="btn-test-push">Test-Push senden</button></div>
+        <div class="btn-row"><button class="pill" type="button" id="btn-test-push">Test-Push senden</button>
+          ${s.obi_login_set ? `<button class="pill" type="button" id="btn-login-test">Anmeldung testen</button>` : ""}</div>
       </div>`;
   }
 
@@ -252,6 +257,11 @@
         <div class="field"><label for="f-max">Wunschpreis (€)</label><input id="f-max" inputmode="decimal" placeholder="optional"></div>
         <div class="field"><label for="f-disc">Rabatt (%)</label><input id="f-disc" inputmode="decimal" placeholder="0"></div>
       </div>
+      <div class="field-row">
+        <div class="field"><label for="f-bulk-max">Mehr Stück bis Preis (€)</label><input id="f-bulk-max" inputmode="decimal" placeholder="optional"></div>
+        <div class="field"><label for="f-bulk-qty">Stückzahl</label><input id="f-bulk-qty" inputmode="numeric" placeholder="2"></div>
+      </div>
+      <span class="help block-help">Liegt der Preis (ohne Rabatt) bis zu dieser Grenze, wird diese Stückzahl reserviert, sonst 1.</span>
       <div class="toggle-field"><div><div>Automatisch reservieren</div><div class="help">Nur wenn es auch in den Add-on-Einstellungen an ist.</div></div>
         <label class="switch"><input type="checkbox" id="f-auto" aria-label="Automatisch reservieren"><span class="track"></span></label></div>
       <div class="btn-row"><button class="pill primary" type="button" id="f-save">Hinzufügen</button></div>`);
@@ -270,12 +280,17 @@
         <dt>Quelle</dt><dd>${esc(st.source || "–")}</dd>
         <dt>Letzter Fehler</dt><dd>${esc(st.last_error || "–")}</dd>
         <dt>Link</dt><dd>${esc(p.url || "–")}</dd>
+        <dt>Menge jetzt</dt><dd>${esc(p.wanted_quantity ?? 1)} Stück</dd>
       </dl>
       <p class="error" id="ed-err" hidden></p>
       <div class="field"><label for="e-query">Suchbegriff</label><input id="e-query" value="${esc(p.search_query || "")}"></div>
       <div class="field-row">
         <div class="field"><label for="e-max">Wunschpreis (€)</label><input id="e-max" inputmode="decimal" value="${p.max_price ?? ""}"></div>
         <div class="field"><label for="e-disc">Rabatt (%)</label><input id="e-disc" inputmode="decimal" value="${p.discount_pct || ""}"></div>
+      </div>
+      <div class="field-row">
+        <div class="field"><label for="e-bulk-max">Mehr Stück bis Preis (€)</label><input id="e-bulk-max" inputmode="decimal" value="${p.bulk_max_price ?? ""}"></div>
+        <div class="field"><label for="e-bulk-qty">Stückzahl</label><input id="e-bulk-qty" inputmode="numeric" value="${p.bulk_quantity ?? 2}"></div>
       </div>
       <div class="toggle-field"><div>Überwachung aktiv</div>
         <label class="switch"><input type="checkbox" id="e-active" ${p.active ? "checked" : ""} aria-label="Überwachung aktiv"><span class="track"></span></label></div>
@@ -307,13 +322,22 @@
     if (t.matches("[data-close]")) return closeSheet();
     if (t.id === "btn-add") return addSheet();
     if (t.id === "btn-refresh") {
-      await api("api/check", { method: "POST" }); toast("Prüfung gestartet"); setTimeout(load, 4000); return;
+      try { await api("api/check", { method: "POST" }); toast("Prüfung gestartet"); setTimeout(load, 4000); }
+      catch (e) { toast(e.message); }
+      return;
+    }
+    if (t.id === "btn-login-test") {
+      t.disabled = true; t.textContent = "Anmeldung läuft …";
+      try { const r = await api("api/login-test", { method: "POST" }); toast(`${RES[r.result] || r.result}: ${r.message || ""}`); load(); }
+      catch (e) { toast(e.message); }
+      finally { t.disabled = false; t.textContent = "Anmeldung testen"; }
+      return;
     }
     if (t.id === "btn-test-push") {
       const r = await api("api/notify-test", { method: "POST" }).catch(() => ({ ok: false }));
       toast(r.ok ? "Test-Push gesendet" : "Push fehlgeschlagen – Notify-Dienst prüfen"); return;
     }
-    if (t.dataset.open) { window.open(t.dataset.open, "_blank", "noopener"); return; }
+    if (t.dataset.open) { if (obiUrl(t.dataset.open)) window.open(t.dataset.open, "_blank", "noopener"); return; }
     if (t.dataset.details) return detailsSheet(Number(t.dataset.details));
     if (t.dataset.shots) return shotsSheet(Number(t.dataset.shots));
     if (t.id === "f-save") {
@@ -322,6 +346,7 @@
         await api("api/products", { method: "POST", body: {
           input: $("#f-input").value, search_query: $("#f-query").value,
           max_price: $("#f-max").value, discount_pct: $("#f-disc").value, auto_reserve: $("#f-auto").checked,
+          bulk_max_price: $("#f-bulk-max").value, bulk_quantity: $("#f-bulk-qty").value,
         } });
         closeSheet(); toast("Hinzugefügt – wird geprüft"); load(); setTimeout(load, 5000);
       } catch (e) { const el = $("#add-err"); el.textContent = e.message; el.hidden = false; }
@@ -333,19 +358,22 @@
         await api(`api/products/${t.dataset.save}`, { method: "PATCH", body: {
           search_query: $("#e-query").value, max_price: $("#e-max").value,
           discount_pct: $("#e-disc").value, active: $("#e-active").checked,
+          bulk_max_price: $("#e-bulk-max").value, bulk_quantity: $("#e-bulk-qty").value,
         } });
         closeSheet(); toast("Gespeichert"); load();
       } catch (e) { const el = $("#ed-err"); el.textContent = e.message; el.hidden = false; }
       return;
     }
     if (t.dataset.unreserve) {
-      await api(`api/products/${t.dataset.unreserve}`, { method: "PATCH", body: { reset_reserved: true } });
-      closeSheet(); load(); return;
+      try { await api(`api/products/${t.dataset.unreserve}`, { method: "PATCH", body: { reset_reserved: true } }); closeSheet(); load(); }
+      catch (e) { toast(e.message); }
+      return;
     }
     if (t.dataset.delete) {
       if (!confirm("Produkt wirklich entfernen?")) return;
-      await api(`api/products/${t.dataset.delete}`, { method: "DELETE" });
-      closeSheet(); toast("Entfernt"); load(); return;
+      try { await api(`api/products/${t.dataset.delete}`, { method: "DELETE" }); closeSheet(); toast("Entfernt"); load(); }
+      catch (e) { toast(e.message); }
+      return;
     }
     if (t.dataset.restest) {
       t.disabled = true; t.textContent = "Testlauf läuft …";
@@ -361,8 +389,10 @@
   document.addEventListener("change", async (ev) => {
     const el = ev.target;
     if (el.dataset && el.dataset.autores) {
-      await api(`api/products/${el.dataset.autores}`, { method: "PATCH", body: { auto_reserve: el.checked } });
-      toast(el.checked ? "Auto-Reservierung an" : "Auto-Reservierung aus");
+      try {
+        await api(`api/products/${el.dataset.autores}`, { method: "PATCH", body: { auto_reserve: el.checked } });
+        toast(el.checked ? "Auto-Reservierung an" : "Auto-Reservierung aus");
+      } catch (e) { toast(e.message); }
       load();
     }
   });

@@ -21,6 +21,8 @@ CREATE TABLE IF NOT EXISTS products (
     auto_reserve INTEGER NOT NULL DEFAULT 0,
     active INTEGER NOT NULL DEFAULT 1,
     reserved_at TEXT,
+    bulk_quantity INTEGER NOT NULL DEFAULT 2,
+    bulk_max_price REAL,
     created_at TEXT NOT NULL,
     UNIQUE(retailer, article)
 );
@@ -74,6 +76,28 @@ class Storage:
         self._db.execute("PRAGMA foreign_keys = ON")
         self._db.executescript(SCHEMA)
         self._lock = threading.Lock()
+        self._migrate()
+
+    # Spalten, die nach 0.1.0 dazugekommen sind (ältere Datenbanken nachrüsten)
+    MIGRATIONS = {
+        "products": {
+            "bulk_quantity": "INTEGER NOT NULL DEFAULT 2",
+            "bulk_max_price": "REAL",
+        },
+    }
+
+    def _migrate(self) -> None:
+        for table, cols in self.MIGRATIONS.items():
+            have = {r[1] for r in self._db.execute(f"PRAGMA table_info({table})")}
+            for col, decl in cols.items():
+                if col not in have:
+                    self._db.execute(f"ALTER TABLE {table} ADD COLUMN {col} {decl}")
+        # Links aus Versionen vor 0.3.0 nicht ungeprüft weiterverwenden
+        from .adapters.obi import safe_obi_url
+        for pid, url in self._db.execute("SELECT id, url FROM products WHERE url IS NOT NULL").fetchall():
+            if safe_obi_url(url) is None:
+                self._db.execute("UPDATE products SET url = NULL WHERE id = ?", (pid,))
+        self._db.commit()
 
     def _exec(self, sql: str, params: tuple | dict = ()) -> sqlite3.Cursor:
         with self._lock:
@@ -86,7 +110,13 @@ class Storage:
             return [dict(r) for r in self._db.execute(sql, params).fetchall()]
 
     # ------------------------------------------------------------- Produkte
+    PRODUCT_FIELDS = {
+        "name", "search_query", "url", "max_price", "discount_pct",
+        "auto_reserve", "active", "reserved_at", "bulk_quantity", "bulk_max_price",
+    }
+
     def add_product(self, **p: Any) -> int:
+        p = {k: v for k, v in p.items() if k in self.PRODUCT_FIELDS | {"article", "retailer"}}
         p.setdefault("retailer", "obi")
         p["created_at"] = now_iso()
         cols = ", ".join(p)
@@ -95,11 +125,7 @@ class Storage:
         return int(cur.lastrowid)
 
     def update_product(self, product_id: int, **p: Any) -> None:
-        allowed = {
-            "name", "search_query", "url", "max_price", "discount_pct",
-            "auto_reserve", "active", "reserved_at",
-        }
-        p = {k: v for k, v in p.items() if k in allowed}
+        p = {k: v for k, v in p.items() if k in self.PRODUCT_FIELDS}
         if not p:
             return
         sets = ", ".join(f"{k} = :{k}" for k in p)
@@ -107,6 +133,7 @@ class Storage:
 
     def delete_product(self, product_id: int) -> None:
         self._exec("DELETE FROM status WHERE product_id = ?", (product_id,))
+        self._exec("DELETE FROM events WHERE product_id = ?", (product_id,))
         self._exec("DELETE FROM products WHERE id = ?", (product_id,))
 
     def products(self, active_only: bool = False) -> list[dict[str, Any]]:

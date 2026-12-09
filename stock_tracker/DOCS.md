@@ -29,10 +29,16 @@ Hinweis zum Marktbestand: OBI sperrt diese Abfrage in seiner `robots.txt` für B
 ## Schutz vor einer Sperre deiner IP
 
 * **Sperr-Erkennung:** Antwortet OBI mit 401, 403 oder 429, mit seiner Seite „Access blocked“ (Fehlercode `OBI-WAF-…`), mit einer leeren 404 auf der Suchseite oder mit einer Captcha-Seite, stoppt das Add-on sofort **alle** Abfragen für die eingestellte Pause (Standard 60 Minuten). Du bekommst einen Push, und noch einen, sobald es wieder läuft. Danach versucht es genau eine Abfrage; ist die wieder gesperrt, folgt die nächste Pause ohne weiteren Push.
-* **Zurückhaltende Intervalle:** Online-Status über die erlaubte Suchseite jede Minute, die für Bots gesperrte Marktbestands-Abfrage nur alle 5 Minuten.
+* **Zurückhaltende Intervalle:** Online-Status über die erlaubte Suchseite jede Minute, die für Bots gesperrte Marktbestands-Abfrage nur alle 5 Minuten. Auch „Jetzt prüfen“ fragt höchstens alle 20 Sekunden (Markt: 60 Sekunden).
 * **VPN meist keine Lösung:** OBI sperrt Rechenzentrums-Adressen von sich aus (Seite „Access blocked“, Fehlercode `OBI-WAF-HOSTING`). Das trifft die meisten VPN-Anbieter, Cloud-Server und günstige Proxys, auch ohne dass du viele Abfragen schickst. Am zuverlässigsten läuft das Add-on über deinen normalen Heimanschluss.
 * **Proxy (optional):** Unter **Proxy** kannst du einen SOCKS5- oder HTTP-Proxy eintragen. Sinnvoll ist das nur mit einer privaten Anschluss-IP (z. B. ein zweiter Anschluss oder ein „Residential“-Proxy); einen VPN-Proxy blockt OBI wie oben beschrieben (`socks5://benutzer:passwort@host:1080`). Dann laufen nur die Abfragen des Trackers darüber, nicht dein restliches Internet. Der Browser für die Reservierung kann SOCKS5 nicht mit Benutzername/Passwort nutzen und läuft in dem Fall direkt; ein HTTP-Proxy mit Login funktioniert für beides.
 * **Falls es doch passiert:** Zum Bestellen das Handy über mobile Daten nutzen (andere IP). Bei den meisten Anschlüssen bringt ein Neuverbinden des Routers eine neue IP (Fritz!Box: Internet → Online-Monitor → Neu verbinden).
+
+## Nur genau dein Artikel
+
+Der Tracker wertet nur die eingetragene Artikelnummer aus. Ähnliche Angebote in derselben Suche, z. B. die kleinere „PortaSplit Cool“ (2191158911022, kann nicht heizen), lösen nie einen Alarm aus.
+
+Kommt das Produkt kurz rein und wieder raus, klingelt es höchstens alle 10 Minuten einmal. Jede Änderung steht trotzdem im Verlauf.
 
 ## Entitäten in Home Assistant
 
@@ -44,19 +50,43 @@ Pro Produkt (Beispiel Artikel 8620890):
 
 Damit kannst du eigene Automationen bauen. Die Entitäten erscheinen nach dem ersten Check und nach jedem Neustart von Home Assistant erneut.
 
+## Mehrere Stück bei gutem Preis
+
+Pro Produkt kannst du unter ⓘ **Mehr Stück bis Preis** und **Stückzahl** eintragen, z. B. 900 € und 2. Liegt der OBI-Preis (ohne Rabatt) bei 900 € oder darunter, reserviert das Add-on 2 Stück, sonst 1. Ist der Preis unbekannt, bleibt es vorsichtig bei 1. Der Alarm nennt die Zielmenge.
+
+Hat der nächste Markt nicht genug, nimmt es den nächsten Markt, der die ganze Menge hat. Hat keiner genug, reserviert es im nächsten Markt so viele, wie dort sind.
+
 ## Automatische Reservierung
 
-Nutzt „Reservieren & Abholen“: kostenlos, bezahlt wird im Markt. OBI hält die Ware laut Produktseite 3 Werktage für dich zurück.
+Nutzt „Reservieren & Abholen“: kostenlos, bezahlt wird im Markt. OBI hält die Ware 3 Werktage für dich zurück.
 
 1. In der Konfiguration **Automatisch reservieren** einschalten und **OBI-Konto E-Mail/Passwort** eintragen. Die Daten bleiben nur auf deinem Gerät.
-2. **Nur Testlauf** angeschaltet lassen.
-3. Einen günstigen Artikel hinzufügen, der gerade in einem Markt vorrätig ist, und unter ⓘ → **Reservierung testen** antippen.
-4. Unter **Reservierungen** die Bildschirmfotos ansehen. Wenn der Testlauf bis „letzter Schritt“ gekommen ist, **Nur Testlauf** ausschalten.
-5. Beim gewünschten Produkt den Schalter **Auto-Reservierung** einschalten.
+2. In der Oberfläche unter Einstellungen auf **Anmeldung testen** tippen. Das Add-on meldet sich an, ohne etwas in den Warenkorb zu legen, und bleibt angemeldet. Im Ernstfall muss es sich dann nicht erst anmelden.
+3. **Nur Testlauf** angeschaltet lassen. Einen günstigen Artikel hinzufügen, der gerade in einem Markt vorrätig ist, und unter ⓘ → **Reservierung testen** antippen.
+4. Unter **Reservierungen** die Bildschirmfotos ansehen. Ist der Testlauf bis „letzter Schritt“ gekommen, **Nur Testlauf** ausschalten.
+5. Wer ganz sicher gehen will: einmal einen Artikel für 1–2 € echt reservieren lassen. Holst du ihn nicht ab, verfällt die Reservierung nach 3 Werktagen.
+6. Beim gewünschten Produkt den Schalter **Auto-Reservierung** einschalten.
 
-Leitplanken: nur dieser eine Artikel, Menge 1, nur der nächstgelegene Markt im Umkreis, genau ein Versuch, maximal eine echte Reservierung pro Produkt (auch ein unklares Ergebnis zählt, dann kommt ein Push zum Prüfen), Abbruch bei allem, was nach Bezahlen aussieht, und bei mehr als einem Artikel im Warenkorb. Nur Pflicht-Häkchen (AGB, Datenschutz) werden gesetzt, nie Newsletter oder Werbung. Nach einem Testlauf entfernt das Add-on den Artikel wieder aus dem Warenkorb. Leere vorher deinen OBI-Warenkorb.
+Leitplanken:
+* nur dieser eine Artikel; leitet die Produktseite auf einen anderen Artikel um, bricht es ab
+* nur der eine gewählte Markt, genau ein Versuch, höchstens 5 Stück
+* Abbruch, wenn der Markt „Reservieren & Abholen“ nicht anbietet
+* Abbruch, wenn der Warenkorb vorher nicht leer ist
+* Abbruch, wenn mehr Stück im Warenkorb landen als gewünscht
+* Abbruch bei allem, was nach Bezahlen aussieht („Jetzt kaufen und reservieren“, „Zur Kasse“, „Zahlart“ …)
+* maximal eine echte Reservierung pro Produkt; auch ein unklares Ergebnis zählt, dann kommt ein Push zum Prüfen
+* nur Pflicht-Häkchen (AGB, Datenschutz), nie Newsletter oder Werbung
+* nach einem Testlauf wird der Warenkorb wieder geleert
 
-**Wichtig:** Der Reservierungsablauf bei OBI wurde beim Bau nicht live durchgeklickt, sondern gegen einen nachgebauten Test-Shop geprüft. Der erste Testlauf zeigt, ob OBIs Button-Texte passen. Klemmt er, helfen die Bildschirmfotos beim Anpassen. Der Push-Alarm kommt immer zuerst, die Reservierung läuft nur zusätzlich.
+**Stand der Prüfung (Dezember 2026):**
+
+| Schritt | Geprüft |
+|---|---|
+| Produktseite, Markt setzen, Reservieren & Abholen, In den Warenkorb, Menge auf 2, Weiter zur Reservierung, Anmeldefenster, Warenkorb leeren | live auf obi.de (Testlauf ohne Konto) |
+| Anmeldeformular (E-Mail, Passwort, „Anmelden“) | live erkannt, nicht abgeschickt |
+| Schritte nach der Anmeldung („Reservierung prüfen“, „Jetzt reservieren“) | Knopftexte aus OBIs Seitencode, im Test-Shop geprüft, live noch nicht |
+
+Der letzte Teil lässt sich nur mit deinem Konto prüfen. Dafür sind „Anmeldung testen“ und der Testlauf da. Der Push-Alarm kommt immer zuerst, die Reservierung läuft nur zusätzlich. Scheitert sie, bekommst du sofort einen zweiten Push mit Link zum selbst Reservieren.
 
 Risiko: OBI sperrt Warenkorb und Kasse in der `robots.txt` für Bots. Eine Sperre deines Kontos ist nicht ausgeschlossen.
 

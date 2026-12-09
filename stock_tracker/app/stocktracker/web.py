@@ -15,7 +15,7 @@ import sqlite3
 
 from .adapters.obi import article_from_input, safe_obi_url
 from .models import StoreStock
-from .tracker import Tracker, effective_price
+from .tracker import Tracker, effective_price, wanted_quantity
 
 STATIC = Path(__file__).parent / "static"
 INGRESS_IPS = {"172.30.32.2", "127.0.0.1", "::1"}
@@ -79,6 +79,9 @@ def create_app(tracker: Tracker) -> web.Application:
     db = tracker.db
     app = web.Application(middlewares=[ingress_only])
 
+    async def no_icon(_: web.Request) -> web.Response:
+        return web.Response(status=204)
+
     async def index(_: web.Request) -> web.FileResponse:
         return web.FileResponse(STATIC / "index.html", headers={"Cache-Control": "no-store"})
 
@@ -91,6 +94,7 @@ def create_app(tracker: Tracker) -> web.Application:
             **p,
             "status": st,
             "effective_price": effective_price(st.get("price"), p.get("discount_pct")),
+            "wanted_quantity": wanted_quantity(p, st.get("price")),
             "windows": {
                 "online": online_w[-5:],
                 "market": market_w[-5:],
@@ -136,6 +140,8 @@ def create_app(tracker: Tracker) -> web.Application:
                 max_price=_num(body.get("max_price")),
                 discount_pct=_num(body.get("discount_pct"), 0, 100) or 0,
                 auto_reserve=int(bool(body.get("auto_reserve"))),
+                bulk_max_price=_num(body.get("bulk_max_price")),
+                bulk_quantity=int(_num(body.get("bulk_quantity"), 1, 5) or 2),
             )
         except sqlite3.IntegrityError:
             return web.json_response({"error": "Produkt ist schon in der Liste"}, status=409)
@@ -154,6 +160,10 @@ def create_app(tracker: Tracker) -> web.Application:
             changes["max_price"] = _num(body["max_price"])
         if "discount_pct" in body:
             changes["discount_pct"] = _num(body["discount_pct"], 0, 100) or 0
+        if "bulk_max_price" in body:
+            changes["bulk_max_price"] = _num(body["bulk_max_price"])
+        if "bulk_quantity" in body:
+            changes["bulk_quantity"] = int(_num(body["bulk_quantity"], 1, 5) or 2)
         for key in ("auto_reserve", "active"):
             if key in body:
                 changes[key] = int(bool(body[key]))
@@ -191,9 +201,14 @@ def create_app(tracker: Tracker) -> web.Application:
                 status=400,
             )
         s = pick[0]
-        store = StoreStock(store_id=s["id"], name=s["name"], quantity=s.get("qty", 0), distance_km=s.get("km"))
-        result = await tracker.reserve(p, [store], dry_run=True)
+        store = StoreStock(store_id=s["id"], name=s["name"], quantity=s.get("qty") or 0,
+                           distance_km=s.get("km"), price=s.get("price"))
+        price = s.get("price") or db.status(pid).get("price")
+        result = await tracker.reserve(p, [store], dry_run=True, quantity=wanted_quantity(p, price))
         return web.json_response(result)
+
+    async def login_test(_: web.Request) -> web.Response:
+        return web.json_response(await tracker.login_test())
 
     async def shots(request: web.Request) -> web.Response:
         res = db.reservation(int(request.match_info["rid"]))
@@ -214,6 +229,7 @@ def create_app(tracker: Tracker) -> web.Application:
         return web.FileResponse(path)
 
     app.router.add_get("/", index)
+    app.router.add_get("/favicon.ico", no_icon)
     app.router.add_static("/static", STATIC)
     app.router.add_get("/api/state", state)
     app.router.add_post("/api/products", add_product)
@@ -222,6 +238,7 @@ def create_app(tracker: Tracker) -> web.Application:
     app.router.add_post("/api/products/{pid:\\d+}/reserve-test", reserve_test)
     app.router.add_post("/api/check", check)
     app.router.add_post("/api/notify-test", notify_test)
+    app.router.add_post("/api/login-test", login_test)
     app.router.add_get("/api/reservations/{rid:\\d+}/shots", shots)
     app.router.add_get("/api/reservations/{rid:\\d+}/shots/{name}", shot_file)
     return app

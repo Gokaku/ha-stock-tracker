@@ -11,7 +11,7 @@ Universeller Verfügbarkeits-Tracker als Home-Assistant-Add-on. Ein Adapter pro 
 | Produktseite offline | Produktseite antwortet mit 503 (so z. B. bei nicht verfügbaren Artikeln beobachtet) | eigener Zustand, kein Fehler |
 | Marktbestand | `/api/pdp/v1/availability/sp/<artikel>?postalCode=…&quantity=1` → `pickupStores[]` mit `pickupId`, `pickupName`, `availableQuantity`, `pickupDistance` (km), Preis, Öffnungszeiten; 503, wenn der Artikel offline ist | in robots.txt für Bots gesperrt, deshalb abschaltbar |
 | Markt wählen | `/api/disc/store/change?storeNumber=…&redirectUrl=…` (so macht es die Webseite) | für die Reservierung |
-| Reservieren & Abholen | Produktseite → Kanal „Reservieren & Abholen“ → Warenkorb → Reservierung, kostenlos, Bezahlung im Markt, 3 Werktage | live bis „In den Warenkorb“ gesehen, Kasse nicht verifiziert |
+| Reservieren & Abholen | Produktseite → „Reservieren & Abholen“ → In den Warenkorb → `/buy/cart` („N Artikel zur Abholung“ zählt Stück, „Produktanzahl erhöhen“, „Entferne aus Warenkorb …“) → „Weiter zur Reservierung“ → Anmeldefenster („Weiter als Gast“ oder E-Mail/Passwort/„Anmelden“) → „Reservierung prüfen“ → „Jetzt reservieren“ | live bis zur Anmeldung, danach aus OBIs Seitencode |
 | Bot-Erkennung | Anfragen ohne Browser-User-Agent bekommen eine leere 404 | Browser-User-Agent nötig |
 | IP-Sperre | Rechenzentrums-/VPN-IPs bekommen „Access blocked“ (404, `OBI-WAF-HOSTING`) | VPN hilft nicht, Heimanschluss nötig |
 | Keine Treffer | Suche ohne Treffer: 404 mit normaler Seite „Keine Treffer für …“ | keine Sperre |
@@ -45,9 +45,14 @@ Universeller Verfügbarkeits-Tracker als Home-Assistant-Add-on. Ein Adapter pro 
 - [x] Live gegen obi.de geprüft (Suche, Produktseite, Marktbestand, Marktwechsel)
 - [x] Fehler- und Sicherheits-Review umgesetzt (siehe CHANGELOG)
 
+### v0.4.0 (fertig)
+- [x] Reservierung live bis zur Anmeldung geprüft, echte Knopftexte
+- [x] Mehrere Stück bis Preisgrenze, Anmeldung testen
+- [x] Zweites Review (Alarm-Cooldown, unbekannt ≠ Wechsel, Fehler-Isolierung, Rate-Limit)
+
 ### Als Nächstes
 1. **Auf dem Pi verifizieren:** Antwortet OBI vom Heimanschluss genauso? 
-2. **Reservierung live testen** mit einem günstigen Artikel im Testlauf; Button-Texte anhand der Bildschirmfotos anpassen.
+2. **Mit Konto testen:** „Anmeldung testen“, dann Testlauf mit günstigem Artikel; Schritte nach der Anmeldung anhand der Bildschirmfotos prüfen.
 3. **Messdaten auswerten:** Wie viele Minuten bleibt ein Artikel verfügbar? Danach Intervalle feinjustieren.
 4. Entitäten über MQTT Discovery (bleiben über Neustarts erhalten, mit `unique_id`).
 

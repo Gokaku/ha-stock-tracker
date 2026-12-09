@@ -235,3 +235,11 @@ def test_safe_obi_url(url, ok):
 
 def test_error_urls_are_redacted():
     assert "geheim" not in obi._redact("Cannot connect http://u:geheim@proxy:8080/x")
+
+
+def test_real_search_contains_cool_variant_separately():
+    """Echte Suche (Dez. 2026): die kleinere „Cool“-Variante hat eine eigene Artikelnummer."""
+    tiles = obi.parse_search_tiles(read("obi_search_portasplit.html"))
+    assert tiles["8620890"].name == "Midea mobile Split-Klimaanlage PortaSplit"
+    cool = tiles["2191158911022"]
+    assert "Cool" in cool.name and cool.url.endswith("/p/2191158911022/midea-split-klimaanlage-portasplit-cool-mobil-weissgrau")

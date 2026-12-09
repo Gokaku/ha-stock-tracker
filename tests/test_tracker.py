@@ -8,7 +8,7 @@ from stocktracker.config import Settings
 from stocktracker.models import OnlineObservation, OnlineState, StoreObservation, StoreStock
 from stocktracker.notifier import android_push_payload
 from stocktracker.storage import Storage
-from stocktracker.tracker import Tracker, effective_price, next_delay
+from stocktracker.tracker import Tracker, effective_price, next_delay, pick_store, wanted_quantity
 
 
 def at(h, m=0):
@@ -91,8 +91,9 @@ class FakeReserver:
     def __init__(self):
         self.calls = []
 
-    async def reserve(self, product, store, dry_run=True):
+    async def reserve(self, product, store, dry_run=True, quantity=1):
         self.calls.append((product["article"], store.store_id, dry_run))
+        self.quantities = getattr(self, "quantities", []) + [quantity]
         return {"result": "dry_run_ok" if dry_run else "reserved", "message": "ok", "shots_dir": "/tmp/x"}
 
 
@@ -199,6 +200,7 @@ async def test_blind_alert_after_threshold(env):
     tr, db, client, notifier, _, pid = env
     tr.s.blind_alert_minutes = 0
     client.tiles = [obs(OnlineState.UNBEKANNT)]
+    client.pdp = OnlineObservation("8620890", OnlineState.UNBEKANNT, evidence="nichts gefunden")
     await tr.check_online()
     assert any("blind" in p[0] for p in notifier.pushes)
     assert tr.blind(pid)
@@ -256,7 +258,7 @@ async def test_reserve_only_nearest_store_and_unclear_blocks_retry(env):
     tr.s.auto_reserve_dry_run = False
     db.update_product(pid, auto_reserve=1)
 
-    async def unclear(product, store, dry_run=True):
+    async def unclear(product, store, dry_run=True, quantity=1):
         reserver.calls.append((product["article"], store.store_id, dry_run))
         return {"result": "unclear", "message": "keine Bestätigung"}
 
@@ -282,3 +284,187 @@ async def test_entities_republished_periodically(env):
     tr._published_at -= timedelta(minutes=31)
     await tr.check_online()
     assert notifier.states                       # nach 30 Min wieder gesendet (HA-Neustart)
+
+
+# ------------------------------------------------------------------ v0.4
+
+
+def test_wanted_quantity():
+    p = {"bulk_max_price": 900, "bulk_quantity": 2}
+    assert wanted_quantity(p, 899.99) == 2
+    assert wanted_quantity(p, 900.0) == 2          # „gleich oder unter“
+    assert wanted_quantity(p, 900.01) == 1
+    assert wanted_quantity(p, None) == 1           # Preis unbekannt -> vorsichtig 1
+    assert wanted_quantity({}, 100) == 1           # Regel aus
+    assert wanted_quantity({"bulk_max_price": 900, "bulk_quantity": 99}, 10) == 5  # Obergrenze
+
+
+def test_pick_store_prefers_enough_stock():
+    near = StoreStock("1", "Nah", 1, 5)
+    far = StoreStock("2", "Weiter", 4, 30)
+    assert pick_store([near, far], 2) == (far, 2)
+    assert pick_store([near, far], 1) == (near, 1)
+    assert pick_store([near], 2) == (near, 1)
+
+
+async def test_other_listing_in_search_is_ignored(env):
+    """Die kleinere „Cool“-Variante (andere Artikelnummer) darf nie Alarm auslösen."""
+    tr, db, client, notifier, _, pid = env
+    cool = OnlineObservation("2191158911022", OnlineState.BESTELLBAR, price=899.99,
+                             name="Midea PortaSplit Cool", source="search-tile")
+    mine = obs(OnlineState.NICHT_BESTELLBAR)["8620890"]
+    client.tiles = [{"2191158911022": cool, "8620890": mine}]
+    await tr.check_online()
+    await tr.check_online()
+    assert notifier.pushes == []
+    assert db.status(pid)["online_state"] == "nicht_bestellbar"
+
+
+async def test_other_listing_does_not_replace_missing_tile(env):
+    tr, db, client, notifier, _, pid = env
+    cool = OnlineObservation("2191158911022", OnlineState.BESTELLBAR, price=899.99, source="search-tile")
+    client.tiles = [{"2191158911022": cool}]          # unsere Kachel fehlt -> Produktseite (503)
+    await tr.check_online()
+    assert notifier.pushes == []
+    assert db.status(pid)["online_state"] == "seite_offline"
+
+
+async def test_tile_without_marker_falls_back_to_product_page(env):
+    tr, db, client, notifier, _, pid = env
+    client.tiles = [obs(OnlineState.UNBEKANNT)]
+    await tr.check_online()
+    assert db.status(pid)["source"] == "pdp-status"
+
+
+async def test_unknown_keeps_last_state_and_no_second_alarm(env):
+    tr, db, client, notifier, _, pid = env
+    client.tiles = [obs(OnlineState.BESTELLBAR)]
+    await tr.check_online()
+    assert len(notifier.pushes) == 1
+    client.pdp = OnlineObservation("8620890", OnlineState.UNBEKANNT, evidence="nichts gefunden")
+    client.tiles = [obs(OnlineState.UNBEKANNT)]
+    await tr.check_online()
+    assert db.status(pid)["online_state"] == "bestellbar"
+    client.tiles = [obs(OnlineState.BESTELLBAR)]
+    await tr.check_online()
+    assert len(notifier.pushes) == 1
+
+
+async def test_flapping_alarm_cooldown(env):
+    tr, db, client, notifier, _, pid = env
+    for state in (OnlineState.BESTELLBAR, OnlineState.NICHT_BESTELLBAR, OnlineState.BESTELLBAR):
+        client.tiles = [obs(state)]
+        await tr.check_online()
+    assert len(notifier.pushes) == 1
+    assert any("vor Kurzem" in e["title"] for e in db.events(pid))
+
+
+async def test_pdp_error_of_one_product_does_not_stop_others(env):
+    from stocktracker.models import FetchError
+    tr, db, client, notifier, _, pid = env
+    other = db.add_product(article="999", search_query="portasplit")
+
+    async def pdp(article, url=None):
+        if article == "999":
+            raise FetchError("Produktseite antwortet mit HTTP 500", 500)
+        return client.pdp, ""
+
+    client.product_page = pdp
+    client.tiles = [obs(OnlineState.BESTELLBAR)]
+    await tr.check_online()
+    assert db.status(pid)["online_state"] == "bestellbar"
+    assert "500" in db.status(other)["last_error"]
+
+
+async def test_market_two_pieces_under_price_limit(env):
+    tr, db, client, notifier, reserver, pid = env
+    tr.s.auto_reserve_enabled = True
+    db.update_product(pid, auto_reserve=1, bulk_max_price=900, bulk_quantity=2)
+    near = StoreStock("045", "Süd", 1, 11.8, price=899.99)
+    far = StoreStock("046", "Nord", 3, 20, price=899.99)
+    client.stores = [StoreObservation("8620890", [near, far])]
+    await tr.check_markets()
+    await asyncio.gather(*tr._reserve_tasks)
+    assert reserver.calls == [("8620890", "046", True)]   # nächster Markt mit 2 Stück
+    assert reserver.quantities == [2]
+    assert "Ziel: 2 Stück" in notifier.pushes[0][1]
+
+
+async def test_market_one_piece_over_price_limit(env):
+    tr, db, client, notifier, reserver, pid = env
+    tr.s.auto_reserve_enabled = True
+    db.update_product(pid, auto_reserve=1, bulk_max_price=900, bulk_quantity=2)
+    client.stores = [StoreObservation("8620890", [StoreStock("045", "Süd", 3, 11.8, price=949.0)])]
+    await tr.check_markets()
+    await asyncio.gather(*tr._reserve_tasks)
+    assert reserver.quantities == [1]
+
+
+async def test_market_over_max_price_no_alarm(env):
+    tr, db, client, notifier, reserver, pid = env
+    db.update_product(pid, max_price=800)
+    client.stores = [StoreObservation("8620890", [StoreStock("045", "Süd", 3, 11.8, price=899.99)])]
+    await tr.check_markets()
+    assert notifier.pushes == []
+
+
+async def test_no_second_real_reservation(env):
+    tr, db, client, notifier, reserver, pid = env
+    tr.s.auto_reserve_dry_run = False
+    store = StoreStock("045", "Süd", 3, 11.8)
+    assert (await tr.reserve(db.product(pid), [store]))["result"] == "reserved"
+    again = await tr.reserve(db.product(pid), [store])
+    assert again["result"] == "error" and "Schon reserviert" in again["message"]
+    assert len(reserver.calls) == 1
+    assert (await tr.reserve(db.product(pid), []))["result"] == "error"
+
+
+async def test_check_now_rate_limited():
+    import time
+    ev = asyncio.Event()
+    ev.set()
+    loop = asyncio.get_running_loop()
+    start = time.monotonic()
+    await Tracker._sleep_or_wake(ev, 100, loop.time(), 0.3)
+    assert 0.25 < time.monotonic() - start < 2
+    assert not ev.is_set()
+
+
+def test_storage_migrates_old_db(tmp_path):
+    import sqlite3
+    path = tmp_path / "old.db"
+    con = sqlite3.connect(path)
+    con.executescript("""CREATE TABLE products (id INTEGER PRIMARY KEY AUTOINCREMENT, retailer TEXT NOT NULL DEFAULT 'obi',
+        article TEXT NOT NULL, name TEXT, search_query TEXT, url TEXT, max_price REAL, discount_pct REAL NOT NULL DEFAULT 0,
+        auto_reserve INTEGER NOT NULL DEFAULT 0, active INTEGER NOT NULL DEFAULT 1, reserved_at TEXT,
+        created_at TEXT NOT NULL, UNIQUE(retailer, article));
+        INSERT INTO products (article, url, created_at) VALUES ('1', 'javascript:alert(1)', 'x'),
+                                                            ('2', 'https://www.obi.de/p/2/x', 'x');""")
+    con.commit()
+    con.close()
+    db = Storage(path)
+    rows = {p["article"]: p for p in db.products()}
+    assert rows["1"]["url"] is None and rows["2"]["url"] == "https://www.obi.de/p/2/x"
+    assert rows["1"]["bulk_quantity"] == 2 and rows["1"]["bulk_max_price"] is None
+    db.update_product(1, bulk_max_price=900)
+    assert db.product(1)["bulk_max_price"] == 900
+
+
+def test_delete_product_removes_events(tmp_path):
+    db = Storage(tmp_path / "d.db")
+    pid = db.add_product(article="1")
+    db.add_event(pid, "info", "x")
+    db.delete_product(pid)
+    assert db.events(pid) == []
+
+
+async def test_real_search_cool_variant_orderable_no_alarm(env):
+    from stocktracker.adapters import obi as obi_adapter
+    tr, db, client, notifier, _, pid = env
+    html = (Path(__file__).parent / "fixtures" / "obi_search_portasplit.html").read_text(encoding="utf-8")
+    tiles = obi_adapter.parse_search_tiles(html)
+    tiles["2191158911022"].state = OnlineState.BESTELLBAR   # nur die Cool-Variante kommt rein
+    client.tiles = [tiles]
+    await tr.check_online()
+    assert notifier.pushes == []
+    assert db.status(pid)["online_state"] == "nicht_bestellbar"

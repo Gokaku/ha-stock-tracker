@@ -20,68 +20,117 @@ if not Path(CHROMIUM).exists():
 
 STATE_KEY = web.AppKey("state", dict)
 PAGE = """<!DOCTYPE html><html lang="de"><head><meta charset="utf-8"><title>t</title></head><body>{}</body></html>"""
+CREDS = {"obi_email": "test@example.org", "obi_password": "geheim"}
 
 
 def shop(variant: str) -> web.Application:
-    state = {"store": None, "cart": 0}
+    """Nachbau des OBI-Ablaufs mit den echten Knopftexten aus OBIs Kassen-Code."""
+    state = {"store": None, "cart": 1 if variant == "full-cart" else 0, "logged_in": False}
+
+    def html(body: str) -> web.Response:
+        return web.Response(content_type="text/html", text=PAGE.format(body))
 
     async def pdp(_):
-        return web.Response(content_type="text/html", text=PAGE.format(
+        if variant == "redirect":
+            raise web.HTTPFound("/p/2/midea-cool")
+        channel = ("" if variant == "no-reserve" else
+                   '<label><input type="radio" name="ch" aria-label="Reservieren &amp; Abholen"> Reservieren &amp; Abholen</label>')
+        return html(
             '<button>Alle akzeptieren</button><h1>Midea PortaSplit</h1>'
-            '<div role="radiogroup"><label><input type="radio" name="ch"> Lieferung</label>'
-            '<label><input type="radio" name="ch" aria-label="Reservieren &amp; Abholen"> Reservieren &amp; Abholen</label></div>'
-            '<form method="post" action="/add"><button type="submit">In den Warenkorb</button></form>'))
+            f'<div role="radiogroup"><label><input type="radio" name="ch"> Lieferung</label>{channel}</div>'
+            '<form method="post" action="/add"><button type="submit">In den Warenkorb</button></form>')
+
+    async def other(_):
+        return html("<h1>Midea PortaSplit Cool</h1><button>In den Warenkorb</button>")
 
     async def change(request):
         state["store"] = request.query["storeNumber"]
         raise web.HTTPFound(request.query["redirectUrl"])
 
-    async def add(_):
+    async def add(request):
         state["cart"] += 1
+        state["positions"] = state.get("positions", 0) + 1
         raise web.HTTPFound("/p/1/x")
 
     async def cart(_):
-        n = state["cart"] + (1 if variant == "full-cart" else 0)
-        remove = '<form method="post" action="/remove"><button type="submit">Entfernen</button></form>' if n else ""
-        return web.Response(content_type="text/html", text=PAGE.format(
-            f'<h1>Warenkorb</h1><p>{n} Artikel</p><p>Midea PortaSplit – Markt {state["store"]}</p>{remove}'
-            '<a href="/shop">Weiter einkaufen</a> <a href="/checkout">Zur Reservierung</a>'))
+        n = state["cart"]
+        if not n:
+            return html("<h1>Warenkorb</h1><p>Dein Warenkorb ist leer.</p>")
+        nxt = "/checkout/login" if variant == "login" and not state["logged_in"] else "/checkout/pickup"
+        return html(
+            f'<h1>Warenkorb ({n})</h1><p>{n} Artikel zur Abholung</p><p>Midea PortaSplit – Markt {state["store"]}</p>'
+            '<button type="button" aria-label="Produktanzahl reduzieren">-</button>'
+            f'<input type="number" aria-label="Produktanzahl" value="{n}" readonly>'
+            '<form method="post" action="/plus"><button type="submit" aria-label="Produktanzahl erhöhen">+</button></form>'
+            '<form method="post" action="/remove"><button type="submit" '
+            'aria-label="Entferne aus Warenkorb Midea PortaSplit"></button></form>'
+            f'<a href="/shop">Weiter einkaufen</a> <a href="{nxt}">Weiter zur Reservierung</a>')
+
+    async def plus(_):
+        state["cart"] += 1
+        raise web.HTTPFound("/buy/cart")
 
     async def remove(_):
-        state["cart"] = max(0, state["cart"] - 1)
-        raise web.HTTPFound("/cart")
+        state["cart"] = 0
+        raise web.HTTPFound("/buy/cart")
 
-    async def checkout(_):
+    login_form = ('<h2>Anmelden</h2><form method="post" action="/login">'
+                  '<label for="em">E-Mail-Adresse</label><input id="em" type="email" name="email">'
+                  '<label for="pw">Passwort</label><input id="pw" type="password" name="password">'
+                  '<button type="submit">Anmelden</button></form>'
+                  '<p>oder</p><a href="/checkout/pickup">Weiter als Gast</a>')
+
+    async def checkout_login(_):
+        return html(login_form)
+
+    async def login_page(_):
+        return html("<h1>Mein Konto</h1>" if state["logged_in"] else login_form)
+
+    async def login_post(request):
+        form = await request.post()
+        state["logged_in"] = form.get("email") == CREDS["obi_email"] and form.get("password") == CREDS["obi_password"]
+        state["guest"] = False
+        raise web.HTTPFound("/checkout/pickup" if state["cart"] else "/login")
+
+    async def pickup(_):
+        return html('<h1>Abholung</h1><p>Du reservierst im Markt</p><a href="/checkout/review">Reservierung prüfen</a>')
+
+    async def review(_):
         submit = "if(document.getElementById('agb').checked){location.href='/done'}"
-        if variant == "payment":
-            final = '<button>Zahlungspflichtig bestellen</button>'
-        elif variant == "bare":
-            final = f'<button onclick="{submit}">Reservieren</button>'
-        else:
-            final = f'<button onclick="{submit}">Jetzt reservieren</button>'
-        return web.Response(content_type="text/html", text=PAGE.format(
-            '<h1>Deine Reservierung</h1><input type="checkbox" id="agb"><label for="agb">Ich akzeptiere die AGB</label>'
+        final = {
+            "payment": '<button>Weiter zu den Zahlarten</button>',
+            "mixed": '<button>Jetzt kaufen und reservieren</button>',
+            "bare": f'<button onclick="{submit}">Reservieren</button>',
+        }.get(variant, f'<button onclick="{submit}">Jetzt reservieren</button>')
+        return html(
+            '<h1>Reservierung prüfen</h1><input type="checkbox" id="agb"><label for="agb">Ich akzeptiere die AGB</label>'
             '<input type="checkbox" id="nl"><label for="nl">Newsletter mit Angeboten und AGB-Infos abonnieren</label>'
-            + final))
+            + final)
 
-    async def done(request):
+    async def done(_):
         state["submitted"] = True
-        return web.Response(content_type="text/html", text=PAGE.format(
-            "<h1>Vielen Dank für deine Reservierung!</h1><p>Deine Reservierung ist eingegangen.</p>"))
+        return html("<h1>Vielen Dank für deine Reservierung!</h1><p>So geht’s weiter:</p>")
 
     app = web.Application()
     app.router.add_get("/p/1/x", pdp)
+    app.router.add_get("/p/2/midea-cool", other)
     app.router.add_get("/api/disc/store/change", change)
     app.router.add_post("/add", add)
-    app.router.add_get("/cart", cart)
+    app.router.add_get("/buy/cart", cart)
     app.router.add_post("/remove", remove)
-    app.router.add_get("/checkout", checkout)
+    app.router.add_post("/plus", plus)
+    app.router.add_get("/checkout/login", checkout_login)
+    app.router.add_get("/login", login_page)
+    app.router.add_post("/login", login_post)
+    app.router.add_get("/checkout/pickup", pickup)
+    app.router.add_get("/checkout/review", review)
     app.router.add_get("/done", done)
     app[STATE_KEY] = state
     return app
 
 
-async def run(tmp_path: Path, variant: str, dry_run: bool) -> tuple[dict, dict]:
+async def run(tmp_path: Path, variant: str, dry_run: bool, quantity: int = 1,
+              settings: Settings | None = None, login_test: bool = False) -> tuple[dict, dict]:
     from stocktracker.reserver import Reserver
 
     os.environ["STOCKTRACKER_CHROMIUM"] = CHROMIUM
@@ -90,9 +139,11 @@ async def run(tmp_path: Path, variant: str, dry_run: bool) -> tuple[dict, dict]:
     await server.start_server()
     try:
         base = str(server.make_url("")).rstrip("/")
-        r = Reserver(Settings(), tmp_path, base_url=base)
+        r = Reserver(settings or Settings(), tmp_path, base_url=base)
+        if login_test:
+            return await r.login_test(), app[STATE_KEY]
         product = {"article": "1", "name": "Midea PortaSplit", "url": f"{base}/p/1/x"}
-        res = await r.reserve(product, StoreStock("045", "Süd", 2, 11.8), dry_run=dry_run)
+        res = await r.reserve(product, StoreStock("045", "Süd", 5, 11.8), dry_run=dry_run, quantity=quantity)
         return res, app[STATE_KEY]
     finally:
         await server.close()
@@ -108,21 +159,48 @@ async def test_dry_run_stops_before_last_click(tmp_path):
 
 
 async def test_real_run_reserves(tmp_path):
-    res, _ = await run(tmp_path, "ok", dry_run=False)
+    res, state = await run(tmp_path, "ok", dry_run=False)
     assert res["result"] == "reserved", res
+    assert state["submitted"]
     assert any("Bedingungen bestätigt" in s for s in res["steps"])
 
 
+async def test_two_pieces(tmp_path):
+    res, state = await run(tmp_path, "ok", dry_run=False, quantity=2)
+    assert res["result"] == "reserved", res
+    assert state["cart"] == 2
+    assert "2×" in res["message"]
+
+
 async def test_payment_step_aborts(tmp_path):
-    res, _ = await run(tmp_path, "payment", dry_run=False)
-    assert res["result"] == "error"
-    assert "Bezahlen" in res["message"]
+    res, state = await run(tmp_path, "payment", dry_run=False)
+    assert res["result"] == "error" and "Bezahlen" in res["message"]
+    assert not state.get("submitted")
 
 
-async def test_cart_with_other_items_aborts(tmp_path):
-    res, _ = await run(tmp_path, "full-cart", dry_run=False)
+async def test_mixed_cart_buy_button_aborts(tmp_path):
+    res, state = await run(tmp_path, "mixed", dry_run=False)
+    assert res["result"] == "error" and "kaufen" in res["message"]
+    assert not state.get("submitted")
+
+
+async def test_cart_with_other_items_aborts_before_adding(tmp_path):
+    res, state = await run(tmp_path, "full-cart", dry_run=False)
     assert res["result"] == "error"
-    assert "Warenkorb enthält 2 Artikel" in res["message"]
+    assert "schon 1 Artikel" in res["message"]
+    assert state["cart"] == 1 and state["store"] is None  # nichts verändert
+
+
+async def test_redirect_to_other_article_aborts(tmp_path):
+    res, state = await run(tmp_path, "redirect", dry_run=False)
+    assert res["result"] == "error" and "anderen Artikel" in res["message"]
+    assert state["cart"] == 0
+
+
+async def test_store_without_reserve_option_aborts(tmp_path):
+    res, state = await run(tmp_path, "no-reserve", dry_run=False)
+    assert res["result"] == "error" and "nicht angeboten" in res["message"]
+    assert state["cart"] == 0
 
 
 async def test_dry_run_never_clicks_bare_reservieren(tmp_path):
@@ -141,3 +219,33 @@ async def test_newsletter_checkbox_not_ticked(tmp_path):
     res, _ = await run(tmp_path, "ok", dry_run=False)
     ticked = [s for s in res["steps"] if "Bedingungen bestätigt" in s]
     assert len(ticked) == 1 and "Newsletter" not in ticked[0]
+
+
+async def test_login_during_checkout(tmp_path):
+    res, state = await run(tmp_path, "login", dry_run=False, settings=Settings(**CREDS))
+    assert res["result"] == "reserved", res
+    assert state["logged_in"] and "Login" in res["steps"]
+
+
+async def test_dry_run_without_account_stops_at_login(tmp_path):
+    res, state = await run(tmp_path, "login", dry_run=True)
+    assert res["result"] == "dry_run_login", res
+    assert state["cart"] == 0 and not state.get("submitted")
+
+
+async def test_real_run_without_account_fails_clearly(tmp_path):
+    res, state = await run(tmp_path, "login", dry_run=False)
+    assert res["result"] == "error" and "OBI-Konto" in res["message"]
+    assert not state.get("submitted")
+
+
+async def test_login_test(tmp_path):
+    res, state = await run(tmp_path, "ok", dry_run=True, settings=Settings(**CREDS), login_test=True)
+    assert res["result"] == "login_ok", res
+    assert state["logged_in"] and state["cart"] == 0
+
+
+async def test_login_test_wrong_password(tmp_path):
+    bad = Settings(obi_email=CREDS["obi_email"], obi_password="falsch")
+    res, _ = await run(tmp_path, "ok", dry_run=True, settings=bad, login_test=True)
+    assert res["result"] == "error", res
