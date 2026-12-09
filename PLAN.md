@@ -9,10 +9,12 @@ Universeller Verfügbarkeits-Tracker als Home-Assistant-Add-on. Ein Adapter pro 
 | Online bestellbar | Suchseite `/search/<begriff>/`, Kachel mit `data-find-artikelnummer` und `data-ui-name="find-online-bestellbar"` bzw. `find-online-nicht_bestellbar` | Hauptquelle, laut robots.txt erlaubt |
 | Online bestellbar (Ersatz) | Produktseite: Nuxt-Payload `buyboxStates.homeDeliveryAvailable`, JSON-LD `availability` | Zusatzquelle |
 | Produktseite offline | Produktseite antwortet mit 503 (so z. B. bei nicht verfügbaren Artikeln beobachtet) | eigener Zustand, kein Fehler |
-| Marktbestand | `/api/pdp/v1/availability/sp/<artikel>?postalCode=…&quantity=1` → `pickupStores[]` mit `pickupId`, `pickupName`, `availableQuantity`, `distanceText`, `reservable` | in robots.txt für Bots gesperrt, deshalb abschaltbar |
+| Marktbestand | `/api/pdp/v1/availability/sp/<artikel>?postalCode=…&quantity=1` → `pickupStores[]` mit `pickupId`, `pickupName`, `availableQuantity`, `pickupDistance` (km), Preis, Öffnungszeiten; 503, wenn der Artikel offline ist | in robots.txt für Bots gesperrt, deshalb abschaltbar |
 | Markt wählen | `/api/disc/store/change?storeNumber=…&redirectUrl=…` (so macht es die Webseite) | für die Reservierung |
-| Reservieren & Abholen | Produktseite → Kanal „Reservieren & Abholen“ → Warenkorb → Reservierung, kostenlos, Bezahlung im Markt | Ablauf noch nicht live verifiziert |
-| Bot-Erkennung | Anfragen ohne Browser-User-Agent bekommen 404 | Browser-User-Agent nötig |
+| Reservieren & Abholen | Produktseite → Kanal „Reservieren & Abholen“ → Warenkorb → Reservierung, kostenlos, Bezahlung im Markt, 3 Werktage | live bis „In den Warenkorb“ gesehen, Kasse nicht verifiziert |
+| Bot-Erkennung | Anfragen ohne Browser-User-Agent bekommen eine leere 404 | Browser-User-Agent nötig |
+| IP-Sperre | Rechenzentrums-/VPN-IPs bekommen „Access blocked“ (404, `OBI-WAF-HOSTING`) | VPN hilft nicht, Heimanschluss nötig |
+| Keine Treffer | Suche ohne Treffer: 404 mit normaler Seite „Keine Treffer für …“ | keine Sperre |
 
 ## Grundsätze
 
@@ -39,8 +41,12 @@ Universeller Verfügbarkeits-Tracker als Home-Assistant-Add-on. Ein Adapter pro 
 - [x] Marktbestand alle 5 statt 2 Minuten
 - [x] Optionaler Proxy nur für den Tracker
 
+### v0.3.0 (fertig)
+- [x] Live gegen obi.de geprüft (Suche, Produktseite, Marktbestand, Marktwechsel)
+- [x] Fehler- und Sicherheits-Review umgesetzt (siehe CHANGELOG)
+
 ### Als Nächstes
-1. **Auf dem Pi verifizieren:** Antwortet OBI vom Heimanschluss genauso? Echte Antwort der Marktbestands-Abfrage aus `/data/snapshots` als Fixture übernehmen (ersetzt die künstliche).
+1. **Auf dem Pi verifizieren:** Antwortet OBI vom Heimanschluss genauso? 
 2. **Reservierung live testen** mit einem günstigen Artikel im Testlauf; Button-Texte anhand der Bildschirmfotos anpassen.
 3. **Messdaten auswerten:** Wie viele Minuten bleibt ein Artikel verfügbar? Danach Intervalle feinjustieren.
 4. Entitäten über MQTT Discovery (bleiben über Neustarts erhalten, mit `unique_id`).

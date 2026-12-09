@@ -79,6 +79,7 @@ class Tracker:
         self._blind_alerted: set[int] = set()
         self._published: dict[str, tuple] = {}
         self._reserve_tasks: set[asyncio.Task] = set()
+        self._published_at = datetime.now(timezone.utc)
         self.blocked_until: datetime | None = None
         self.block_reason: str | None = None
 
@@ -196,6 +197,10 @@ class Tracker:
         return out
 
     async def check_online(self) -> None:
+        if datetime.now(timezone.utc) - self._published_at > timedelta(minutes=30):
+            # Home Assistant vergisst per API gesetzte Zustände beim Neustart -> regelmäßig neu senden
+            self._published.clear()
+            self._published_at = datetime.now(timezone.utc)
         products = self.db.products(active_only=True)
         if not products:
             return
@@ -339,21 +344,26 @@ class Tracker:
         if self.reserver is None:
             return {"result": "error", "message": "Reservierung nicht verfügbar"}
         dry = self.s.auto_reserve_dry_run if dry_run is None else dry_run
-        last: dict = {}
-        for store in stores[:3]:
-            last = await self.reserver.reserve(p, store, dry_run=dry)
-            self.db.add_reservation(
-                product_id=p["id"], article=p["article"], store_id=store.store_id,
-                store_name=store.name, dry_run=int(dry), result=last["result"],
-                message=last.get("message"), shots_dir=last.get("shots_dir"),
-            )
-            self.db.add_event(p["id"], "reserve", f"Reservierung {last['result']}: {store.name}", last)
-            if last["result"] in ("reserved", "dry_run_ok"):
-                break
+        # Nur ein Versuch im nächstgelegenen Markt: ein zweiter Markt könnte zu einer
+        # doppelten Reservierung führen (z. B. nach "unklar") und landet im selben Warenkorb.
+        store = stores[0]
+        last = await self.reserver.reserve(p, store, dry_run=dry)
+        self.db.add_reservation(
+            product_id=p["id"], article=p["article"], store_id=store.store_id,
+            store_name=store.name, dry_run=int(dry), result=last["result"],
+            message=last.get("message"), shots_dir=last.get("shots_dir"),
+        )
+        self.db.add_event(p["id"], "reserve", f"Reservierung {last['result']}: {store.name}",
+                          {k: v for k, v in last.items() if k != "steps"})
         result = last.get("result")
         name = p.get("name") or p["article"]
-        if result == "reserved":
+        if result in ("reserved", "unclear"):
+            # auch bei "unklar" als reserviert markieren -> keine zweite automatische Reservierung
             self.db.update_product(p["id"], reserved_at=now_iso())
+        if result == "unclear":
+            await self.notifier.push(f"Reservierung prüfen: {name}", last.get("message", ""),
+                                     p.get("url"), critical=True, tag=f"stock-{p['article']}-res")
+        elif result == "reserved":
             await self.notifier.push(f"{name} reserviert!", last.get("message", ""), p.get("url"),
                                      critical=True, tag=f"stock-{p['article']}-res")
         elif result == "dry_run_ok":

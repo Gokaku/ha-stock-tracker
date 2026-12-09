@@ -34,17 +34,22 @@ _LOG = logging.getLogger(__name__)
 COOKIE_ACCEPT = re.compile(r"^(alle akzeptieren|alles akzeptieren|akzeptieren|alle cookies akzeptieren|zustimmen)$", re.I)
 CHANNEL_RESERVE = re.compile(r"reservieren\s*(&|und)\s*(im markt\s*)?abholen", re.I)
 ADD_TO_CART = re.compile(r"in den warenkorb", re.I)
+# Im Bestellablauf ist ein nacktes „Reservieren“ der Absende-Knopf -> immer als letzter Schritt behandeln,
+# sonst würde ein Testlauf ihn als „weiter“ anklicken und echt reservieren.
 FINAL_RESERVE = re.compile(
-    r"((jetzt|verbindlich|kostenlos)\s+reservieren|reservierung\s+(absenden|abschicken|abschließen|bestätigen|abschliessen))",
+    r"(^\s*reservieren\s*$|(jetzt|verbindlich|kostenlos|kostenfrei)\s+reservieren"
+    r"|reservierung\s+(absenden|abschicken|abschließen|bestätigen|abschliessen))",
     re.I,
 )
-NEXT_STEP = re.compile(r"^(weiter|weiter zur reservierung|zur reservierung|zur kasse|reservieren|weiter zur kasse)$", re.I)
+NEXT_STEP = re.compile(r"^\s*(weiter|weiter zur reservierung|zur reservierung|zur kasse|weiter zur kasse)\s*$", re.I)
 FORBIDDEN = re.compile(r"(zahlungspflichtig|\bkaufen\b|\bjetzt bezahlen\b|\bbezahlen\b|bestellung abschicken|kostenpflichtig)", re.I)
 CONFIRMATION = re.compile(
     r"(reservierung.{0,60}(bestätigt|eingegangen|erfolgreich)|vielen dank für deine reservierung)",
     re.I | re.S,
 )
 CONSENT_LABEL = re.compile(r"(agb|geschäftsbedingungen|reservierungsbedingungen|datenschutz)", re.I)
+CONSENT_SKIP = re.compile(r"(newsletter|werbung|marketing|angebote|e-mail-informationen|kundenkonto anlegen|zahlungspflichtig)", re.I)
+CART_REMOVE = re.compile(r"^\s*(entfernen|löschen|artikel entfernen|aus dem warenkorb entfernen)\s*$", re.I)
 CART_COUNT = re.compile(r"(\d+)\s+Artikel", re.I)
 
 
@@ -179,11 +184,37 @@ class _Run:
                     lab = self.page.locator(f'label[for="{box_id}"]')
                     if await lab.count():
                         label += " " + await lab.first.inner_text()
-                if CONSENT_LABEL.search(label):
+                if CONSENT_LABEL.search(label) and not CONSENT_SKIP.search(label):
                     await box.check()
                     self.step(f"Bedingungen bestätigt: {label.strip()[:60]}")
             except Exception:  # noqa: BLE001
                 continue
+
+    async def _remove_from_cart(self) -> None:
+        """Nach dem Testlauf den Artikel wieder entfernen (best effort).
+
+        Vorher wurde geprüft, dass der Warenkorb nur unseren Artikel enthält; sonst bliebe er
+        liegen und der nächste echte Lauf bräche mit „2 Artikel“ ab.
+        """
+        try:
+            await self.page.goto(f"{self.o.base_url}/cart", wait_until="domcontentloaded")
+            await self.page.wait_for_timeout(1500)
+            for _ in range(3):
+                buttons = self.page.get_by_role("button", name=CART_REMOVE)
+                if not await buttons.count() or not await buttons.first.is_visible():
+                    break
+                await buttons.first.click()
+                await self.page.wait_for_load_state("domcontentloaded")
+                await self.page.wait_for_timeout(1500)
+            body = await self._visible_texts()
+            m = CART_COUNT.search(body)
+            if m and int(m.group(1)) > 0:
+                self.step("Hinweis: Artikel konnte nicht aus dem Warenkorb entfernt werden – bitte selbst leeren")
+            else:
+                self.step("Warenkorb nach dem Testlauf geleert")
+            await self.shot("warenkorb-geleert")
+        except Exception as err:  # noqa: BLE001
+            self.step(f"Hinweis: Warenkorb nicht geleert ({type(err).__name__})")
 
     def _proxy(self) -> dict | None:
         if not self.o.s.proxy_url:
@@ -266,6 +297,7 @@ class _Run:
                 await self.shot("letzter-schritt")
                 if self.dry_run:
                     self.step("Testlauf: vor dem letzten Klick angehalten")
+                    await self._remove_from_cart()
                     return self.result("dry_run_ok", f"Testlauf bis zum letzten Klick ({self.store.name})")
                 self.step("Letzter Klick: Reservierung absenden")
                 await final.first.click()

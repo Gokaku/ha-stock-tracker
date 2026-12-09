@@ -142,12 +142,20 @@ class Storage:
         )
 
     # --------------------------------------------------------------- Events
+    MAX_EVENTS = 5000
+
     def add_event(self, product_id: int | None, kind: str, title: str, detail: Any = None) -> None:
-        self._exec(
+        cur = self._exec(
             "INSERT INTO events (product_id, ts, kind, title, detail) VALUES (?, ?, ?, ?, ?)",
             (product_id, now_iso(), kind, title,
              json.dumps(detail, ensure_ascii=False) if detail is not None else None),
         )
+        if cur.lastrowid and cur.lastrowid % 100 == 0:
+            # Fehler-Ereignisse älterer Zeit aufräumen; Verfügbarkeits-Ereignisse bleiben
+            self._exec(
+                "DELETE FROM events WHERE kind IN ('error', 'info', 'blocked') AND id <= ?",
+                (cur.lastrowid - self.MAX_EVENTS,),
+            )
 
     def events(self, product_id: int | None = None, limit: int = 50) -> list[dict[str, Any]]:
         if product_id is None:

@@ -54,6 +54,18 @@ _PRICE_RE = re.compile(r"Preis:\s*([\d.]+,\d{2})\s*€")
 _ARTICLE_RE = re.compile(r"/p/(\d{5,14})(?:/|$)")
 
 
+def safe_obi_url(url: str | None) -> str | None:
+    """Nur https://www.obi.de/... zulassen (schützt vor javascript:-Links und SSRF)."""
+    if not url:
+        return None
+    from urllib.parse import urlparse
+
+    u = urlparse(url.strip())
+    if u.scheme == "https" and u.hostname == "www.obi.de" and not u.username and not u.port:
+        return url.strip()
+    return None
+
+
 def search_url(query: str) -> str:
     return f"{BASE_URL}/search/{quote(query.strip(), safe='')}/"
 
@@ -104,7 +116,7 @@ def parse_search_tiles(html: str) -> dict[str, OnlineObservation]:
             state=state,
             price=parse_price(price_el.get_text(" ", strip=True)) if price_el else None,
             name=name_el.get_text(" ", strip=True) if name_el else None,
-            url=(BASE_URL + href) if href and href.startswith("/") else href,
+            url=safe_obi_url((BASE_URL + href) if href and href.startswith("/") else href),
             source="search-tile",
             evidence=marker or "keine Online-Markierung in der Kachel",
         )
@@ -279,7 +291,7 @@ def parse_product_page(article: str, status: int, html: str) -> OnlineObservatio
         state=state,
         price=price,
         name=offer.get("name"),
-        url=offer.get("url"),
+        url=safe_obi_url(offer.get("url")),
         source=source or "pdp",
         evidence=evidence or "weder Nuxt-Flags noch JSON-LD gefunden",
     )
@@ -299,7 +311,7 @@ _DIST_RE = re.compile(r"([\d.,]+)\s*(km|m)\b", re.I)
 
 
 def _distance_km(store: dict[str, Any]) -> float | None:
-    for key in ("distanceInKm", "distanceKm"):
+    for key in ("pickupDistance", "distanceInKm", "distanceKm"):
         if isinstance(store.get(key), (int, float)):
             return float(store[key])
     for key in ("distanceText", "distance"):
@@ -357,14 +369,19 @@ _BLOCK_MARKERS = re.compile(
     r"too many requests|unusual traffic|bot protection|challenge-platform|_incapsula_)",
     re.I,
 )
+# OBIs eigene Sperrseite (echt beobachtet): HTTP 404, Titel "Access blocked | OBI",
+# Fehlercode "OBI-WAF-…" (z. B. OBI-WAF-HOSTING für Rechenzentren/VPNs)
+_OBI_BLOCK_PAGE = re.compile(r"(<title>\s*Access blocked|Error code:\s*OBI-WAF)", re.I)
 
 
 def looks_blocked(status: int, body: str, *, search: bool = False) -> bool:
     """Sieht die Antwort nach einer Sperre aus (statt nach einem normalen Fehler)?"""
     if status in BLOCK_STATUS:
         return True
-    if search and status == 404:
-        return True  # OBI antwortet auf erkannte Bots bei der Suche mit 404
+    if _OBI_BLOCK_PAGE.search(body[:20000]):
+        return True
+    if search and status == 404 and len(body.strip()) < 200:
+        return True  # erkannte Bots: leere 404 von CloudFront ("Keine Treffer" ist eine volle Seite)
     if status == 200 and _BLOCK_MARKERS.search(body[:20000]) and "data-find-artikelnummer" not in body \
             and "__NUXT_DATA__" not in body and "pickupStores" not in body:
         return True
@@ -372,6 +389,11 @@ def looks_blocked(status: int, body: str, *, search: bool = False) -> bool:
 
 
 # ------------------------------------------------------------------- Netzabrufe
+
+
+def _redact(text: str) -> str:
+    """Zugangsdaten aus URLs in Fehlermeldungen entfernen."""
+    return re.sub(r"(\w+://)[^/@\s]+@", r"\1***@", text)
 
 
 class ObiClient:
@@ -382,6 +404,10 @@ class ObiClient:
         self._timeout = timeout
 
     async def _get(self, url: str, **kwargs: Any) -> tuple[int, str]:
+        status, text, _ = await self._get_full(url, **kwargs)
+        return status, text
+
+    async def _get_full(self, url: str, **kwargs: Any) -> tuple[int, str, str]:
         import aiohttp
 
         try:
@@ -392,22 +418,27 @@ class ObiClient:
                 **kwargs,
             ) as resp:
                 text = await resp.text(errors="replace")
-                return resp.status, text
+                return resp.status, text, str(resp.url)
         except aiohttp.ClientError as err:
-            raise FetchError(f"Netzwerkfehler: {err}") from err
+            raise FetchError(f"Netzwerkfehler: {_redact(str(err))}") from err
         except TimeoutError as err:
             raise FetchError("Zeitüberschreitung") from err
 
     async def search(self, query: str) -> tuple[dict[str, OnlineObservation], str]:
-        status, html = await self._get(search_url(query))
+        status, html, final_url = await self._get_full(search_url(query))
         if looks_blocked(status, html, search=True):
             raise FetchError(f"Suche gesperrt? (HTTP {status})", status, blocked=True)
+        if "/p/" in final_url:
+            # Suche nach Artikelnummer leitet direkt auf die Produktseite um
+            return {}, html
+        if status == 404:
+            return {}, html  # "Keine Treffer" – Produktseite übernimmt
         if status != 200:
             raise FetchError(f"Suche antwortet mit HTTP {status}", status)
         return parse_search_tiles(html), html
 
     async def product_page(self, article: str, url: str | None = None) -> tuple[OnlineObservation, str]:
-        status, html = await self._get(url or product_url(article))
+        status, html = await self._get(safe_obi_url(url) or product_url(article))
         if looks_blocked(status, html):
             raise FetchError(f"Produktseite gesperrt? (HTTP {status})", status, blocked=True)
         return parse_product_page(article, status, html), html
@@ -420,6 +451,10 @@ class ObiClient:
         )
         if looks_blocked(status, text):
             raise FetchError(f"Marktbestand gesperrt? (HTTP {status})", status, blocked=True)
+        if status in (404, 503):
+            # Beobachtet bei deaktivierten Artikeln (z. B. Produktseite ebenfalls 503)
+            return StoreObservation(article=article, stores=[], ok=True,
+                                    evidence=f"HTTP {status} – Artikel offline"), text
         if status != 200:
             raise FetchError(f"Marktbestand antwortet mit HTTP {status}", status)
         try:

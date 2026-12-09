@@ -10,7 +10,10 @@ from urllib.parse import urlparse
 from aiohttp import web
 
 from . import __version__
-from .adapters.obi import article_from_input
+import math
+import sqlite3
+
+from .adapters.obi import article_from_input, safe_obi_url
 from .models import StoreStock
 from .tracker import Tracker, effective_price
 
@@ -18,12 +21,26 @@ STATIC = Path(__file__).parent / "static"
 INGRESS_IPS = {"172.30.32.2", "127.0.0.1", "::1"}
 
 
+CSP = (
+    "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; "
+    "connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'"
+)
+
+
 @web.middleware
 async def ingress_only(request: web.Request, handler):
     # Unter dem Supervisor nur Zugriffe über Ingress zulassen
     if os.environ.get("SUPERVISOR_TOKEN") and request.remote not in INGRESS_IPS:
         raise web.HTTPForbidden(text="Nur über Home Assistant erreichbar")
-    return await handler(request)
+    # Ändernde Anfragen nur als JSON: erzwingt bei fremden Seiten einen CORS-Preflight (CSRF-Schutz)
+    if request.method in ("POST", "PATCH", "DELETE", "PUT"):
+        if request.content_type != "application/json":
+            raise web.HTTPUnsupportedMediaType(text="Nur application/json")
+    resp = await handler(request)
+    resp.headers.setdefault("Content-Security-Policy", CSP)
+    resp.headers.setdefault("X-Content-Type-Options", "nosniff")
+    resp.headers.setdefault("Referrer-Policy", "no-referrer")
+    return resp
 
 
 def _query_from_url(text: str) -> str:
@@ -35,13 +52,27 @@ def _query_from_url(text: str) -> str:
     return ""
 
 
-def _num(value: Any) -> float | None:
+def _num(value: Any, lo: float = 0.0, hi: float = 1_000_000.0) -> float | None:
+    """Zahl aus Eingabe lesen; ungültig, unendlich oder außerhalb [lo, hi] -> None."""
     if value in (None, ""):
         return None
     try:
-        return float(str(value).replace(",", "."))
+        num = float(str(value).replace(",", "."))
     except ValueError:
         return None
+    if not math.isfinite(num) or not lo <= num <= hi:
+        return None
+    return num
+
+
+async def _json(request: web.Request) -> dict:
+    try:
+        body = await request.json()
+    except ValueError:
+        raise web.HTTPBadRequest(text="Ungültiges JSON")
+    if not isinstance(body, dict):
+        raise web.HTTPBadRequest(text="JSON-Objekt erwartet")
+    return body
 
 
 def create_app(tracker: Tracker) -> web.Application:
@@ -88,21 +119,25 @@ def create_app(tracker: Tracker) -> web.Application:
         })
 
     async def add_product(request: web.Request) -> web.Response:
-        body = await request.json()
-        raw = str(body.get("input", "")).strip()
+        body = await _json(request)
+        raw = str(body.get("input", "")).strip()[:500]
         article = article_from_input(raw)
         if not article:
             return web.json_response({"error": "Bitte OBI-Link oder Artikelnummer eingeben"}, status=400)
-        query = str(body.get("search_query") or "").strip() or _query_from_url(raw)
-        url = raw if raw.startswith("http") else None
+        url = None
+        if raw.lower().startswith(("http:", "https:", "www.")):
+            url = safe_obi_url(raw if raw.lower().startswith("http") else "https://" + raw)
+            if url is None:
+                return web.json_response({"error": "Nur Links zu https://www.obi.de/ werden akzeptiert"}, status=400)
+        query = str(body.get("search_query") or "").strip()[:100] or _query_from_url(raw)
         try:
             pid = db.add_product(
                 article=article, search_query=query or None, url=url,
                 max_price=_num(body.get("max_price")),
-                discount_pct=_num(body.get("discount_pct")) or 0,
+                discount_pct=_num(body.get("discount_pct"), 0, 100) or 0,
                 auto_reserve=int(bool(body.get("auto_reserve"))),
             )
-        except Exception:  # noqa: BLE001 – UNIQUE-Verletzung
+        except sqlite3.IntegrityError:
             return web.json_response({"error": "Produkt ist schon in der Liste"}, status=409)
         db.add_event(pid, "info", "Produkt hinzugefügt", {"article": article})
         tracker.check_now()
@@ -110,14 +145,15 @@ def create_app(tracker: Tracker) -> web.Application:
 
     async def update_product(request: web.Request) -> web.Response:
         pid = int(request.match_info["pid"])
-        body = await request.json()
+        body = await _json(request)
         changes: dict[str, Any] = {}
         for key in ("search_query", "name"):
             if key in body:
-                changes[key] = str(body[key]).strip() or None
-        for key in ("max_price", "discount_pct"):
-            if key in body:
-                changes[key] = _num(body[key]) if key == "max_price" else (_num(body[key]) or 0)
+                changes[key] = str(body[key]).strip()[:200] or None
+        if "max_price" in body:
+            changes["max_price"] = _num(body["max_price"])
+        if "discount_pct" in body:
+            changes["discount_pct"] = _num(body["discount_pct"], 0, 100) or 0
         for key in ("auto_reserve", "active"):
             if key in body:
                 changes[key] = int(bool(body[key]))

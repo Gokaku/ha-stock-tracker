@@ -28,9 +28,10 @@ Hinweis zum Marktbestand: OBI sperrt diese Abfrage in seiner `robots.txt` für B
 
 ## Schutz vor einer Sperre deiner IP
 
-* **Sperr-Erkennung:** Antwortet OBI mit 401, 403 oder 429, mit 404 auf der Suchseite oder mit einer Captcha-Seite, stoppt das Add-on sofort **alle** Abfragen für die eingestellte Pause (Standard 60 Minuten). Du bekommst einen Push, und noch einen, sobald es wieder läuft. Danach versucht es genau eine Abfrage; ist die wieder gesperrt, folgt die nächste Pause ohne weiteren Push.
+* **Sperr-Erkennung:** Antwortet OBI mit 401, 403 oder 429, mit seiner Seite „Access blocked“ (Fehlercode `OBI-WAF-…`), mit einer leeren 404 auf der Suchseite oder mit einer Captcha-Seite, stoppt das Add-on sofort **alle** Abfragen für die eingestellte Pause (Standard 60 Minuten). Du bekommst einen Push, und noch einen, sobald es wieder läuft. Danach versucht es genau eine Abfrage; ist die wieder gesperrt, folgt die nächste Pause ohne weiteren Push.
 * **Zurückhaltende Intervalle:** Online-Status über die erlaubte Suchseite jede Minute, die für Bots gesperrte Marktbestands-Abfrage nur alle 5 Minuten.
-* **Proxy (optional):** Unter **Proxy** kannst du z. B. den SOCKS5- oder HTTP-Proxy eines VPN-Anbieters eintragen (`socks5://benutzer:passwort@host:1080`). Dann laufen nur die Abfragen des Trackers darüber, nicht dein restliches Internet. Der Browser für die Reservierung kann SOCKS5 nicht mit Benutzername/Passwort nutzen und läuft in dem Fall direkt; ein HTTP-Proxy mit Login funktioniert für beides.
+* **VPN meist keine Lösung:** OBI sperrt Rechenzentrums-Adressen von sich aus (Seite „Access blocked“, Fehlercode `OBI-WAF-HOSTING`). Das trifft die meisten VPN-Anbieter, Cloud-Server und günstige Proxys, auch ohne dass du viele Abfragen schickst. Am zuverlässigsten läuft das Add-on über deinen normalen Heimanschluss.
+* **Proxy (optional):** Unter **Proxy** kannst du einen SOCKS5- oder HTTP-Proxy eintragen. Sinnvoll ist das nur mit einer privaten Anschluss-IP (z. B. ein zweiter Anschluss oder ein „Residential“-Proxy); einen VPN-Proxy blockt OBI wie oben beschrieben (`socks5://benutzer:passwort@host:1080`). Dann laufen nur die Abfragen des Trackers darüber, nicht dein restliches Internet. Der Browser für die Reservierung kann SOCKS5 nicht mit Benutzername/Passwort nutzen und läuft in dem Fall direkt; ein HTTP-Proxy mit Login funktioniert für beides.
 * **Falls es doch passiert:** Zum Bestellen das Handy über mobile Daten nutzen (andere IP). Bei den meisten Anschlüssen bringt ein Neuverbinden des Routers eine neue IP (Fritz!Box: Internet → Online-Monitor → Neu verbinden).
 
 ## Entitäten in Home Assistant
@@ -45,7 +46,7 @@ Damit kannst du eigene Automationen bauen. Die Entitäten erscheinen nach dem er
 
 ## Automatische Reservierung
 
-Nutzt „Reservieren & Abholen“: kostenlos, bezahlt wird im Markt.
+Nutzt „Reservieren & Abholen“: kostenlos, bezahlt wird im Markt. OBI hält die Ware laut Produktseite 3 Werktage für dich zurück.
 
 1. In der Konfiguration **Automatisch reservieren** einschalten und **OBI-Konto E-Mail/Passwort** eintragen. Die Daten bleiben nur auf deinem Gerät.
 2. **Nur Testlauf** angeschaltet lassen.
@@ -53,7 +54,7 @@ Nutzt „Reservieren & Abholen“: kostenlos, bezahlt wird im Markt.
 4. Unter **Reservierungen** die Bildschirmfotos ansehen. Wenn der Testlauf bis „letzter Schritt“ gekommen ist, **Nur Testlauf** ausschalten.
 5. Beim gewünschten Produkt den Schalter **Auto-Reservierung** einschalten.
 
-Leitplanken: nur dieser eine Artikel, Menge 1, nur Märkte im Umkreis, maximal eine echte Reservierung pro Produkt, Abbruch bei allem, was nach Bezahlen aussieht, und bei mehr als einem Artikel im Warenkorb. Leere vorher deinen OBI-Warenkorb.
+Leitplanken: nur dieser eine Artikel, Menge 1, nur der nächstgelegene Markt im Umkreis, genau ein Versuch, maximal eine echte Reservierung pro Produkt (auch ein unklares Ergebnis zählt, dann kommt ein Push zum Prüfen), Abbruch bei allem, was nach Bezahlen aussieht, und bei mehr als einem Artikel im Warenkorb. Nur Pflicht-Häkchen (AGB, Datenschutz) werden gesetzt, nie Newsletter oder Werbung. Nach einem Testlauf entfernt das Add-on den Artikel wieder aus dem Warenkorb. Leere vorher deinen OBI-Warenkorb.
 
 **Wichtig:** Der Reservierungsablauf bei OBI wurde beim Bau nicht live durchgeklickt, sondern gegen einen nachgebauten Test-Shop geprüft. Der erste Testlauf zeigt, ob OBIs Button-Texte passen. Klemmt er, helfen die Bildschirmfotos beim Anpassen. Der Push-Alarm kommt immer zuerst, die Reservierung läuft nur zusätzlich.
 

@@ -3,7 +3,10 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 from typing import Any
+
+import aiohttp
 
 _LOG = logging.getLogger(__name__)
 
@@ -29,7 +32,11 @@ def android_push_payload(
 class Notifier:
     def __init__(self, session: Any, notify_service: str):
         self._session = session
-        self._service = notify_service.removeprefix("notify.").strip()
+        service = notify_service.strip().removeprefix("notify.")
+        if service and not re.fullmatch(r"[a-z0-9_]+", service):
+            _LOG.warning("Ungültiger Notify-Dienst %r – nur a-z, 0-9 und _ erlaubt", service)
+            service = ""
+        self._service = service
         self._token = os.environ.get("SUPERVISOR_TOKEN", "")
 
     @property
@@ -45,6 +52,7 @@ class Notifier:
                 f"{API_BASE}{path}",
                 json=payload,
                 headers={"Authorization": f"Bearer {self._token}"},
+                timeout=aiohttp.ClientTimeout(total=10),
             ) as resp:
                 if resp.status >= 400:
                     _LOG.warning("HA-API %s -> HTTP %s: %s", path, resp.status, await resp.text())

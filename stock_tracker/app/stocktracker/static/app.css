@@ -157,6 +157,7 @@ h1 { font-size: 28px; font-weight: 700; letter-spacing: -0.01em; }
 .kv { display: grid; grid-template-columns: auto 1fr; gap: 6px 14px; font-size: 14px; margin-bottom: 16px; }
 .kv dt { color: var(--text-2); }
 .kv dd { margin: 0; word-break: break-word; }
+.shots-msg { margin-bottom: 12px; }
 .shots { display: grid; grid-template-columns: 1fr; gap: 12px; }
 .shots figure { margin: 0; }
 .shots img { width: 100%; border-radius: 12px; display: block; }

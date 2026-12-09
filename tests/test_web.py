@@ -53,7 +53,7 @@ async def test_add_update_delete_product(client):
     p = (await (await client.get("/api/state")).json())["products"][0]
     assert p["auto_reserve"] == 1 and p["search_query"] == "portasplit"
 
-    assert (await client.delete(f"/api/products/{pid}")).status == 200
+    assert (await client.delete(f"/api/products/{pid}", json={})).status == 200
     assert (await (await client.get("/api/state")).json())["products"] == []
 
 
@@ -84,3 +84,30 @@ async def test_state_hides_proxy(tmp_path):
         assert '"proxy_set": true' in text
     finally:
         await c.close()
+
+
+async def test_mutations_require_json(client):
+    r = await client.post("/api/check", data="x", headers={"Content-Type": "text/plain"})
+    assert r.status == 415
+    r = await client.post("/api/check", json={})
+    assert r.status == 200
+
+
+async def test_only_obi_links_accepted(client):
+    for bad in ("javascript:alert(1)", "https://evil.example/p/8620890/x", "http://www.obi.de/p/8620890/x"):
+        r = await client.post("/api/products", json={"input": bad})
+        assert r.status == 400, bad
+
+
+async def test_security_headers(client):
+    r = await client.get("/")
+    assert "default-src 'self'" in r.headers["Content-Security-Policy"]
+    assert r.headers["X-Content-Type-Options"] == "nosniff"
+
+
+async def test_numbers_are_bounded(client):
+    r = await client.post("/api/products", json={"input": "8620890", "discount_pct": "500", "max_price": "nan"})
+    assert r.status in (200, 400)
+    if r.status == 200:
+        p = (await (await client.get("/api/state")).json())["products"][0]
+        assert p["discount_pct"] <= 100 and p["max_price"] is None

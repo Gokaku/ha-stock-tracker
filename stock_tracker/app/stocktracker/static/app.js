@@ -40,10 +40,13 @@
   let busy = false;
 
   async function api(path, opts = {}) {
+    const method = opts.method || "GET";
+    const write = method !== "GET";
+    // Schreibende Anfragen immer als JSON senden (Server lehnt alles andere ab)
     const res = await fetch(path, {
-      method: opts.method || "GET",
-      headers: opts.body ? { "Content-Type": "application/json" } : {},
-      body: opts.body ? JSON.stringify(opts.body) : undefined,
+      method,
+      headers: write ? { "Content-Type": "application/json" } : {},
+      body: write ? JSON.stringify(opts.body || {}) : undefined,
     });
     const json = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(json.error || `HTTP ${res.status}`);
@@ -289,7 +292,7 @@
     openSheet(`${RES[r?.result] || "Reservierung"}${r?.dry_run ? " (Testlauf)" : ""}`, `<p class="empty">Lädt …</p>`);
     try {
       const { files } = await api(`api/reservations/${rid}/shots`);
-      $("#sheet-body").innerHTML = `<p class="sub" style="margin-bottom:12px">${esc(r?.message || "")}</p>` + (files.length
+      $("#sheet-body").innerHTML = `<p class="sub shots-msg">${esc(r?.message || "")}</p>` + (files.length
         ? `<div class="shots">${files.map((f) => `<figure><img loading="lazy" src="api/reservations/${rid}/shots/${encodeURIComponent(f)}" alt="${esc(f)}"><figcaption>${esc(f.replace(/\.png$/, ""))}</figcaption></figure>`).join("")}</div>`
         : `<p class="empty">Keine Bildschirmfotos.</p>`);
     } catch (e) {

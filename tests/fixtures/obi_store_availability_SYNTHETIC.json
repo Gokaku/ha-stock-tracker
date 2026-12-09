@@ -1,8 +1,0 @@
-{
-  "pickupStores": [
-    {"pickupId": "123", "pickupName": "OBI Markt Beispielstadt Nord", "availableQuantity": 0, "distanceText": "4,2 km", "reservable": true},
-    {"pickupId": "45", "pickupName": "OBI Markt Beispielstadt Süd", "availableQuantity": 2, "distanceText": "11,8 km", "reservable": true},
-    {"pickupId": "678", "pickupName": "OBI Markt Weit Weg", "availableQuantity": 5, "distanceText": "140 km", "reservable": true},
-    {"pickupId": "901", "pickupName": "OBI Markt Nah, nicht reservierbar", "availableQuantity": 3, "distanceText": "850 m", "reservable": false}
-  ]
-}

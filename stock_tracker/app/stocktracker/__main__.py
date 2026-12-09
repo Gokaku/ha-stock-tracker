@@ -35,7 +35,9 @@ async def main(options: Path, data: Path, port: int, no_tracker: bool) -> None:
 
         connector = ProxyConnector.from_url(settings.proxy_url)
         log.info("Abrufe laufen über den eingetragenen Proxy")
-    async with aiohttp.ClientSession(cookie_jar=jar, connector=connector) as obi_session, \
+    # trust_env: übernimmt HTTP(S)_PROXY aus der Umgebung, falls kein eigener Proxy gesetzt ist
+    async with aiohttp.ClientSession(cookie_jar=jar, connector=connector,
+                                     trust_env=connector is None) as obi_session, \
             aiohttp.ClientSession() as ha_session:
         tracker = Tracker(
             settings, storage, ObiClient(obi_session), Notifier(ha_session, settings.notify_service),

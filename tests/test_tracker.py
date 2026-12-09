@@ -248,3 +248,37 @@ def test_playwright_proxy():
         "server": "http://host:8080", "username": "u", "password": "p@w"}
     assert playwright_proxy("socks5://host:1080") == {"server": "socks5://host:1080"}
     assert playwright_proxy("socks5://u:p@host:1080") is None  # Chromium: SOCKS ohne Login
+
+
+async def test_reserve_only_nearest_store_and_unclear_blocks_retry(env):
+    tr, db, client, notifier, reserver, pid = env
+    tr.s.auto_reserve_enabled = True
+    tr.s.auto_reserve_dry_run = False
+    db.update_product(pid, auto_reserve=1)
+
+    async def unclear(product, store, dry_run=True):
+        reserver.calls.append((product["article"], store.store_id, dry_run))
+        return {"result": "unclear", "message": "keine Bestätigung"}
+
+    reserver.reserve = unclear
+    some = StoreObservation("8620890", [StoreStock("045", "Süd", 2, 11.8), StoreStock("046", "Nord", 3, 20)])
+    client.stores = [some]
+    await tr.check_markets()
+    await asyncio.gather(*tr._reserve_tasks)
+    assert reserver.calls == [("8620890", "045", False)]  # nur ein Markt, kein zweiter Versuch
+    assert db.product(pid)["reserved_at"] is not None     # kein erneuter Automatik-Versuch
+    assert any("prüfen" in p[0] for p in notifier.pushes)
+
+
+async def test_entities_republished_periodically(env):
+    from datetime import timedelta
+    tr, db, client, notifier, _, pid = env
+    client.tiles = [obs(OnlineState.NICHT_BESTELLBAR)]
+    await tr.check_online()
+    assert notifier.states
+    notifier.states.clear()
+    await tr.check_online()
+    assert not notifier.states                   # unverändert -> nicht erneut gesendet
+    tr._published_at -= timedelta(minutes=31)
+    await tr.check_online()
+    assert notifier.states                       # nach 30 Min wieder gesendet (HA-Neustart)

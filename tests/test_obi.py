@@ -76,16 +76,31 @@ def test_product_page_other_status_raises():
         obi.parse_product_page("1", 403, "")
 
 
-def test_store_availability_parsing_and_radius():
-    data = json.loads(read("obi_store_availability_SYNTHETIC.json"))
-    obs = obi.parse_store_availability("8620890", data)
-    assert obs.ok and len(obs.stores) == 4
-    assert obs.stores[0].store_id == "123"
-    assert obs.stores[1].store_id == "045"  # wie OBI: dreistellig aufgefüllt
-    assert obs.stores[3].distance_km == pytest.approx(0.85)
-    avail = obs.available_within(100)
-    assert [s.name for s in avail] == ["OBI Markt Beispielstadt Süd"]  # 140 km zu weit, 850 m nicht reservierbar
-    assert len(obs.available_within(200)) == 2
+def test_store_availability_real_response():
+    data = json.loads(read("obi_store_availability_koeln.json"))
+    obs = obi.parse_store_availability("2166700", data)
+    assert obs.ok and len(obs.stores) == 12
+    first = obs.stores[0]
+    assert (first.store_id, first.name, first.quantity) == ("240", "OBI Markt Köln-Niehl", 180)
+    assert first.distance_km == pytest.approx(3.86)  # Feld pickupDistance
+    assert len(obs.available_within(100)) == 11      # ein Markt mit 0 Stück
+    assert [s.store_id for s in obs.available_within(10)] == ["240", "252", "413", "141"]
+    assert obs.available_within(100)[0].store_id == "240"  # nach Entfernung sortiert
+
+
+def test_store_availability_empty_real_response():
+    obs = obi.parse_store_availability("2088482", {"pickupStores": []})
+    assert obs.ok and obs.stores == []
+
+
+def test_store_availability_variants():
+    data = {"pickupStores": [
+        {"pickupId": "45", "pickupName": "A", "availableQuantity": 2, "distanceText": "850 m"},
+        {"pickupId": "901", "pickupName": "B", "availableQuantity": 3, "pickupDistance": 5, "reservable": False},
+    ]}
+    obs = obi.parse_store_availability("1", data)
+    assert obs.stores[0].store_id == "045" and obs.stores[0].distance_km == pytest.approx(0.85)
+    assert [s.name for s in obs.available_within(100)] == ["A"]  # nicht reservierbar zählt nicht
 
 
 def test_store_availability_unexpected_shape():
@@ -124,6 +139,24 @@ def test_looks_blocked(status, body, search, expected):
     assert obi.looks_blocked(status, body, search=search) is expected
 
 
+def test_obi_block_page_detected_for_any_status():
+    page = read("obi_access_blocked_404.html")
+    assert obi.looks_blocked(404, page)               # auch auf der Produktseite
+    assert obi.looks_blocked(404, page, search=True)
+    assert obi.looks_blocked(200, page)
+
+
+async def test_client_product_page_block_is_not_offline():
+    with pytest.raises(FetchError) as exc:
+        await obi.ObiClient(_Session(404, read("obi_access_blocked_404.html"))).product_page("2088482")
+    assert exc.value.blocked
+
+
+async def test_client_market_503_means_offline_not_error():
+    obs, _ = await obi.ObiClient(_Session(503, "")).store_stock("8620890", "50667")
+    assert obs.ok and obs.stores == [] and "offline" in obs.evidence
+
+
 def test_real_pages_are_not_blocks():
     assert not obi.looks_blocked(200, read("obi_search_portasplit.html"), search=True)
     assert not obi.looks_blocked(200, read("obi_pdp_instore_only.html"))
@@ -131,8 +164,8 @@ def test_real_pages_are_not_blocks():
 
 
 class _Resp:
-    def __init__(self, status, text):
-        self.status, self._text = status, text
+    def __init__(self, status, text, url="https://www.obi.de/search/x/"):
+        self.status, self._text, self.url = status, text, url
 
     async def text(self, errors="strict"):
         return self._text
@@ -145,8 +178,8 @@ class _Resp:
 
 
 class _Session:
-    def __init__(self, status, text):
-        self.r = _Resp(status, text)
+    def __init__(self, status, text, url="https://www.obi.de/search/x/"):
+        self.r = _Resp(status, text, url)
 
     def get(self, url, **kw):
         return self.r
@@ -167,3 +200,38 @@ async def test_client_market_429_blocked():
 async def test_client_product_503_is_offline():
     obs, _ = await obi.ObiClient(_Session(503, read("obi_pdp_error_503.html"))).product_page("8620890")
     assert obs.state is OnlineState.SEITE_OFFLINE
+
+
+async def test_client_search_no_results_is_empty_not_blocked():
+    tiles, _ = await obi.ObiClient(_Session(404, read("obi_search_no_results_404.html"))).search("xyz")
+    assert tiles == {}
+
+
+async def test_client_search_block_page_is_blocked():
+    with pytest.raises(FetchError) as exc:
+        await obi.ObiClient(_Session(404, read("obi_access_blocked_404.html"))).search("portasplit")
+    assert exc.value.blocked
+
+
+async def test_client_search_redirect_to_product_page_uses_fallback():
+    session = _Session(200, read("obi_pdp_instore_only.html"), url="https://www.obi.de/p/2088482/x")
+    tiles, _ = await obi.ObiClient(session).search("2088482")
+    assert tiles == {}
+
+
+@pytest.mark.parametrize("url,ok", [
+    ("https://www.obi.de/p/8620890/x", True),
+    ("javascript:alert(1)", False),
+    ("http://www.obi.de/p/1/x", False),
+    ("https://www.obi.de.evil.example/p/1", False),
+    ("https://user:pw@www.obi.de/p/1", False),
+    ("https://www.obi.de:8443/p/1", False),
+    ("https://169.254.169.254/latest", False),
+    ("", False),
+])
+def test_safe_obi_url(url, ok):
+    assert (obi.safe_obi_url(url) is not None) is ok
+
+
+def test_error_urls_are_redacted():
+    assert "geheim" not in obi._redact("Cannot connect http://u:geheim@proxy:8080/x")

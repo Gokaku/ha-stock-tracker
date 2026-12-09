@@ -42,17 +42,30 @@ def shop(variant: str) -> web.Application:
 
     async def cart(_):
         n = state["cart"] + (1 if variant == "full-cart" else 0)
+        remove = '<form method="post" action="/remove"><button type="submit">Entfernen</button></form>' if n else ""
         return web.Response(content_type="text/html", text=PAGE.format(
-            f'<h1>Warenkorb</h1><p>{n} Artikel</p><p>Midea PortaSplit – Markt {state["store"]}</p>'
+            f'<h1>Warenkorb</h1><p>{n} Artikel</p><p>Midea PortaSplit – Markt {state["store"]}</p>{remove}'
             '<a href="/shop">Weiter einkaufen</a> <a href="/checkout">Zur Reservierung</a>'))
 
-    async def checkout(_):
-        final = ('<button>Zahlungspflichtig bestellen</button>' if variant == "payment"
-                 else '<button onclick="if(document.getElementById(\'agb\').checked){location.href=\'/done\'}">Jetzt reservieren</button>')
-        return web.Response(content_type="text/html", text=PAGE.format(
-            '<h1>Deine Reservierung</h1><input type="checkbox" id="agb"><label for="agb">Ich akzeptiere die AGB</label>' + final))
+    async def remove(_):
+        state["cart"] = max(0, state["cart"] - 1)
+        raise web.HTTPFound("/cart")
 
-    async def done(_):
+    async def checkout(_):
+        submit = "if(document.getElementById('agb').checked){location.href='/done'}"
+        if variant == "payment":
+            final = '<button>Zahlungspflichtig bestellen</button>'
+        elif variant == "bare":
+            final = f'<button onclick="{submit}">Reservieren</button>'
+        else:
+            final = f'<button onclick="{submit}">Jetzt reservieren</button>'
+        return web.Response(content_type="text/html", text=PAGE.format(
+            '<h1>Deine Reservierung</h1><input type="checkbox" id="agb"><label for="agb">Ich akzeptiere die AGB</label>'
+            '<input type="checkbox" id="nl"><label for="nl">Newsletter mit Angeboten und AGB-Infos abonnieren</label>'
+            + final))
+
+    async def done(request):
+        state["submitted"] = True
         return web.Response(content_type="text/html", text=PAGE.format(
             "<h1>Vielen Dank für deine Reservierung!</h1><p>Deine Reservierung ist eingegangen.</p>"))
 
@@ -61,6 +74,7 @@ def shop(variant: str) -> web.Application:
     app.router.add_get("/api/disc/store/change", change)
     app.router.add_post("/add", add)
     app.router.add_get("/cart", cart)
+    app.router.add_post("/remove", remove)
     app.router.add_get("/checkout", checkout)
     app.router.add_get("/done", done)
     app[STATE_KEY] = state
@@ -87,7 +101,9 @@ async def run(tmp_path: Path, variant: str, dry_run: bool) -> tuple[dict, dict]:
 async def test_dry_run_stops_before_last_click(tmp_path):
     res, state = await run(tmp_path, "ok", dry_run=True)
     assert res["result"] == "dry_run_ok", res
-    assert state["store"] == "045" and state["cart"] == 1
+    assert state["store"] == "045"
+    assert state["cart"] == 0, "Testlauf muss den Artikel wieder entfernen"
+    assert not state.get("submitted")
     assert any(f.name.endswith("letzter-schritt.png") for f in Path(res["shots_dir"]).iterdir())
 
 
@@ -107,3 +123,21 @@ async def test_cart_with_other_items_aborts(tmp_path):
     res, _ = await run(tmp_path, "full-cart", dry_run=False)
     assert res["result"] == "error"
     assert "Warenkorb enthält 2 Artikel" in res["message"]
+
+
+async def test_dry_run_never_clicks_bare_reservieren(tmp_path):
+    res, state = await run(tmp_path, "bare", dry_run=True)
+    assert res["result"] == "dry_run_ok", res
+    assert not state.get("submitted")
+
+
+async def test_bare_reservieren_is_final_button(tmp_path):
+    res, state = await run(tmp_path, "bare", dry_run=False)
+    assert res["result"] == "reserved", res
+    assert state.get("submitted")
+
+
+async def test_newsletter_checkbox_not_ticked(tmp_path):
+    res, _ = await run(tmp_path, "ok", dry_run=False)
+    ticked = [s for s in res["steps"] if "Bedingungen bestätigt" in s]
+    assert len(ticked) == 1 and "Newsletter" not in ticked[0]

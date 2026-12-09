@@ -1,5 +1,5 @@
 name: Stock Tracker
-version: "0.2.0"
+version: "0.3.0"
 slug: stock_tracker
 description: Überwacht Online- und Marktverfügbarkeit (zuerst OBI), meldet per Push und reserviert auf Wunsch automatisch.
 url: https://github.com/Gokaku/ha-stock-tracker
@@ -34,7 +34,7 @@ options:
   obi_password: ""
   log_level: info
 schema:
-  notify_service: str?
+  notify_service: match(^(notify\.)?[a-z0-9_]*$)?
   postal_code: match(^(\d{5})?$)?
   radius_km: int(1,300)
   market_stock_enabled: bool
