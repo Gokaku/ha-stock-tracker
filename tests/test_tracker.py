@@ -96,6 +96,10 @@ class FakeReserver:
         self.quantities = getattr(self, "quantities", []) + [quantity]
         return {"result": "dry_run_ok" if dry_run else "reserved", "message": "ok", "shots_dir": "/tmp/x"}
 
+    async def prepare_cart(self, product, quantity=1):
+        self.carts = getattr(self, "carts", []) + [(product["article"], quantity)]
+        return {"result": "cart_ok", "message": f"{quantity}× im Warenkorb", "shots_dir": "/tmp/x"}
+
 
 def obs(state, price=899.99):
     return {"8620890": OnlineObservation("8620890", state, price=price, name="Midea PortaSplit",
@@ -513,3 +517,28 @@ async def test_extra_postal_code_error_does_not_stop_home(env):
     client.store_stock = store_stock
     await tr.check_markets()
     assert db.status(pid)["market_available"] == 1
+
+
+
+async def test_online_alarm_prepares_cart(env):
+    tr, db, client, notifier, reserver, pid = env
+    tr.s.online_cart_enabled = True
+    tr.s.obi_email, tr.s.obi_password = "a@example.org", "x"
+    db.update_product(pid, auto_reserve=1, bulk_max_price=900, bulk_quantity=2)
+    client.tiles = [obs(OnlineState.BESTELLBAR, price=899.99)]
+    await tr.check_online()
+    await asyncio.gather(*tr._reserve_tasks)
+    assert reserver.carts == [("8620890", 2)]
+    assert "Jetzt 2 Stück bestellen" in notifier.pushes[0][1] and "Warenkorb" in notifier.pushes[0][1]
+    assert notifier.pushes[1][0].endswith("liegt im Warenkorb") and notifier.pushes[1][2] == "https://www.obi.de/buy/cart"
+    assert db.reservations()[0]["result"] == "cart_ok"
+
+
+async def test_online_cart_needs_switch_and_login(env):
+    tr, db, client, notifier, reserver, pid = env
+    tr.s.online_cart_enabled = True                    # aber kein Konto
+    db.update_product(pid, auto_reserve=1)
+    client.tiles = [obs(OnlineState.BESTELLBAR)]
+    await tr.check_online()
+    await asyncio.gather(*tr._reserve_tasks)
+    assert not getattr(reserver, "carts", [])

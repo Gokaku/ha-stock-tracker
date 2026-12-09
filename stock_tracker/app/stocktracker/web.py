@@ -213,6 +213,14 @@ def create_app(tracker: Tracker) -> web.Application:
         result = await tracker.reserve(p, [store], dry_run=not real, quantity=wanted_quantity(p, price))
         return web.json_response(result)
 
+    async def cart_test(request: web.Request) -> web.Response:
+        p = db.product(int(request.match_info["pid"]))
+        if not p:
+            raise web.HTTPNotFound()
+        if not tracker.s.obi_login_set():
+            return web.json_response({"error": "Erst das OBI-Konto in den Einstellungen eintragen"}, status=400)
+        return web.json_response(await tracker.prepare_cart(p, wanted_quantity(p, db.status(p["id"]).get("price"))))
+
     async def login_test(_: web.Request) -> web.Response:
         return web.json_response(await tracker.login_test())
 
@@ -245,6 +253,7 @@ def create_app(tracker: Tracker) -> web.Application:
     app.router.add_post("/api/check", check)
     app.router.add_post("/api/notify-test", notify_test)
     app.router.add_post("/api/login-test", login_test)
+    app.router.add_post("/api/products/{pid:\\d+}/cart-test", cart_test)
     app.router.add_get("/api/reservations/{rid:\\d+}/shots", shots)
     app.router.add_get("/api/reservations/{rid:\\d+}/shots/{name}", shot_file)
     return app

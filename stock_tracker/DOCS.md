@@ -99,14 +99,23 @@ Der letzte Teil lässt sich nur mit deinem Konto prüfen. Dafür sind „Anmeldu
 
 Risiko: OBI sperrt Warenkorb und Kasse in der `robots.txt` für Bots. Eine Sperre deines Kontos ist nicht ausgeschlossen.
 
-## Online bestellen
+## Online bestellen: Warenkorb vorbereiten
 
-Das Add-on bestellt **nicht** automatisch online. Bei Online-Bestellstatus kommt der laute Alarm mit Link und Zielmenge, bestellen musst du selbst. Gründe:
+Online bestellt und bezahlt das Add-on **nicht**. Es kann dir aber den Warenkorb vorbereiten:
 
-* Bezahlt wird über Klarna (Rechnung, Sofort, Raten), Kreditkarte oder PayPal. Klarna und PayPal fragen in eigenen Fenstern oft eine Bestätigung per SMS-Code oder App ab. Das lässt sich nicht verlässlich automatisieren.
-* Ein Fehlklick ist hier ein echter, kostenpflichtiger Kauf, keine kostenlose Reservierung.
+1. In der Konfiguration **Online-Warenkorb vorbereiten** einschalten. Das OBI-Konto muss eingetragen sein.
+2. Beim Produkt den Schalter **Automatik** einschalten.
+3. Wird das Produkt online bestellbar, kommt zuerst der laute Alarm. Danach meldet sich das Add-on an, wählt **Lieferung nach Hause** und legt die Zielmenge in **deinen** OBI-Warenkorb, z. B. 2 Stück bis 900 €.
+4. Ein zweiter Push „liegt im Warenkorb“ öffnet den Warenkorb. In der OBI-App angemeldet siehst du ihn dort ebenfalls. **„Jetzt sicher zur Kasse“ und Bezahlen machst du selbst.**
 
-Am schnellsten geht es, wenn in deinem OBI-Konto Adresse und Zahlart schon gespeichert sind und du in der OBI-App angemeldet bist.
+Gut zu wissen:
+* Ein Artikel im Warenkorb ist **nicht reserviert**. Wer schneller bezahlt, bekommt ihn.
+* Liegt der Artikel schon im Warenkorb, legt das Add-on ihn kein zweites Mal hinein.
+* Zum Ausprobieren: unter ⓘ **In Online-Warenkorb legen** bei einem günstigen, online bestellbaren Artikel. Danach im Warenkorb wieder entfernen.
+* Eine **Auto-Reservierung** bricht ab, solange etwas im Warenkorb liegt. So landet nichts versehentlich mit in der Reservierung. Wenn beides gleichzeitig verfügbar wird, bestellst du online oder leerst den Warenkorb und reservierst selbst.
+* Gezahlt wird bei OBI über Klarna (Rechnung, Sofort, Raten), Kreditkarte, PayPal, Apple Pay oder Google Pay. Diese Schritte bestätigst du selbst, deshalb gibt es keinen automatischen Kauf.
+
+Geprüft im Dezember 2026, live auf obi.de ohne Konto, mit einem günstigen Artikel: „Lieferung nach Hause“ gewählt, 2 Stück im Warenkorb („2 Artikel zur Lieferung“), Halt vor „Jetzt sicher zur Kasse“.
 
 ## Datenschutz
 

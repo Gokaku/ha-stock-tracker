@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.0
+
+- **Online-Warenkorb vorbereiten:** Wird ein Produkt mit Automatik online bestellbar, legt das Add-on es mit „Lieferung nach Hause“ in der Zielmenge in deinen OBI-Warenkorb und schickt einen Push mit Link. Bezahlen machst du selbst. Live auf obi.de geprüft (2 Stück, Halt vor „Jetzt sicher zur Kasse“).
+- Knopf **In Online-Warenkorb legen** zum Ausprobieren
+- Der Produktschalter heißt jetzt **Automatik** (Reservieren und/oder Warenkorb)
+
 ## 0.5.0
 
 - **Weitere Postleitzahlen:** OBI meldet pro PLZ nur die 12 nächsten Märkte (live geprüft: Köln bis 25 km). Mit bis zu 6 weiteren PLZ wird der Umkreis wirklich abgedeckt; die Märkte werden zusammengeführt.

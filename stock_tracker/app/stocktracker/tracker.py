@@ -23,6 +23,7 @@ MAX_SNAPSHOTS = 300
 ALARM_COOLDOWN = timedelta(minutes=10)   # kein zweiter lauter Alarm für dasselbe Signal
 MIN_ONLINE_GAP = 20.0                     # „Jetzt prüfen“ darf OBI nicht im Sekundentakt abfragen
 MIN_MARKET_GAP = 60.0
+CART_URL = "https://www.obi.de/buy/cart"
 
 
 # ----------------------------------------------------------- reine Logik (getestet)
@@ -109,6 +110,7 @@ class Tracker:
         self._wake_market = asyncio.Event()
         self._last_alarm: dict[tuple[int, str], datetime] = {}
         self._reserving: set[int] = set()
+        self._carting: set[int] = set()
         self._last_online_run = 0.0
         self._last_market_run = 0.0
         self.blocked_until: datetime | None = None
@@ -328,9 +330,45 @@ class Tracker:
             msg += f" – {euro(price)} €"
             if p.get("discount_pct"):
                 msg += f" (mit Rabatt {euro(eff)} €)"
+        if self._will_prepare_cart(p):
+            msg += ". Wird in deinen Warenkorb gelegt …"
         await self.notifier.push(f"{name} bei OBI verfügbar!", msg, p.get("url") or obs.url,
                                  critical=True, tag=f"stock-{p['article']}")
         self.db.add_event(p["id"], "alarm", "Push: online bestellbar", {"price": price})
+        if self._will_prepare_cart(p):
+            task = asyncio.create_task(self.prepare_cart(p, qty))
+            self._reserve_tasks.add(task)
+            task.add_done_callback(self._reserve_tasks.discard)
+
+    def _will_prepare_cart(self, p: dict) -> bool:
+        return bool(self.s.online_cart_enabled and p.get("auto_reserve") and self.reserver is not None
+                    and self.s.obi_login_set() and p["id"] not in self._carting)
+
+    async def prepare_cart(self, p: dict, quantity: int = 1) -> dict:
+        """Online-Warenkorb vorbereiten (Lieferung). Bezahlen bleibt beim Menschen."""
+        if self.reserver is None:
+            return {"result": "error", "message": "Browser nicht verfügbar"}
+        if p["id"] in self._carting:
+            return {"result": "error", "message": "Läuft schon"}
+        self._carting.add(p["id"])
+        try:
+            res = await self.reserver.prepare_cart(p, quantity=quantity)
+        finally:
+            self._carting.discard(p["id"])
+        self.db.add_reservation(
+            product_id=p["id"], article=p["article"], store_id="online", store_name="Online-Warenkorb",
+            dry_run=0, result=res["result"], message=res.get("message"), shots_dir=res.get("shots_dir"),
+        )
+        self.db.add_event(p["id"], "cart", f"Online-Warenkorb: {res.get('message', '')}", None)
+        name = p.get("name") or p["article"]
+        if res["result"] == "cart_ok":
+            await self.notifier.push(f"{name} liegt im Warenkorb", res.get("message", ""), CART_URL,
+                                     critical=False, tag=f"stock-{p['article']}-cart")
+        else:
+            await self.notifier.push(f"Warenkorb nicht vorbereitet: {name}",
+                                     f"{res.get('message', 'Fehler')} – bitte selbst bestellen!",
+                                     p.get("url"), critical=False, tag=f"stock-{p['article']}-cart")
+        return res
 
     # --------------------------------------------------------- Marktbestand
     async def _market_obs(self, article: str) -> tuple[StoreObservation, str]:

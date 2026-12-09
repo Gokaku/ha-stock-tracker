@@ -33,12 +33,15 @@ def shop(variant: str) -> web.Application:
     async def pdp(_):
         if variant == "redirect":
             raise web.HTTPFound("/p/2/midea-cool")
-        channel = ("" if variant == "no-reserve" else
-                   '<label><input type="radio" name="ch" aria-label="Reservieren &amp; Abholen"> Reservieren &amp; Abholen</label>')
+        pickup = ("" if variant == "no-reserve" else
+                  '<label><input type="radio" name="ch" value="pickup" aria-label="Reservieren &amp; Abholen"> Reservieren &amp; Abholen</label>')
+        delivery = ('<label><input type="radio" name="ch" value="delivery" disabled aria-label="Lieferung nach Hause"> '
+                    'Lieferung nach Hause Derzeit nicht möglich</label>' if variant == "no-delivery" else
+                    '<label><input type="radio" name="ch" value="delivery" aria-label="Lieferung nach Hause"> Lieferung nach Hause</label>')
         return html(
             '<button>Alle akzeptieren</button><h1>Midea PortaSplit</h1>'
-            f'<div role="radiogroup"><label><input type="radio" name="ch"> Lieferung</label>{channel}</div>'
-            '<form method="post" action="/add"><button type="submit">In den Warenkorb</button></form>')
+            f'<form method="post" action="/add"><div role="radiogroup">{delivery}{pickup}</div>'
+            '<button type="submit">In den Warenkorb</button></form>')
 
     async def other(_):
         return html("<h1>Midea PortaSplit Cool</h1><button>In den Warenkorb</button>")
@@ -48,8 +51,9 @@ def shop(variant: str) -> web.Application:
         raise web.HTTPFound(request.query["redirectUrl"])
 
     async def add(request):
+        form = await request.post()
+        state["channel"] = form.get("ch", "pickup")
         state["cart"] += 1
-        state["positions"] = state.get("positions", 0) + 1
         raise web.HTTPFound("/p/1/x")
 
     async def cart(_):
@@ -58,7 +62,7 @@ def shop(variant: str) -> web.Application:
             return html("<h1>Warenkorb</h1><p>Dein Warenkorb ist leer.</p>")
         nxt = "/checkout/login" if variant == "login" and not state["logged_in"] else "/checkout/pickup"
         return html(
-            f'<h1>Warenkorb ({n})</h1><p>{n} Artikel zur Abholung</p><p>Midea PortaSplit – Markt {state["store"]}</p>'
+            f'<h1>Warenkorb ({n})</h1><p>{n} Artikel zur {"Lieferung" if state.get("channel") == "delivery" else "Abholung"}</p><p>Midea PortaSplit – Markt {state["store"]}</p>'
             '<button type="button" aria-label="Produktanzahl reduzieren">-</button>'
             f'<input type="number" aria-label="Produktanzahl" value="{n}" readonly>'
             '<form method="post" action="/plus"><button type="submit" aria-label="Produktanzahl erhöhen">+</button></form>'
@@ -130,7 +134,7 @@ def shop(variant: str) -> web.Application:
 
 
 async def run(tmp_path: Path, variant: str, dry_run: bool, quantity: int = 1,
-              settings: Settings | None = None, login_test: bool = False) -> tuple[dict, dict]:
+              settings: Settings | None = None, login_test: bool = False, cart: bool = False) -> tuple[dict, dict]:
     from stocktracker.reserver import Reserver
 
     os.environ["STOCKTRACKER_CHROMIUM"] = CHROMIUM
@@ -143,6 +147,8 @@ async def run(tmp_path: Path, variant: str, dry_run: bool, quantity: int = 1,
         if login_test:
             return await r.login_test(), app[STATE_KEY]
         product = {"article": "1", "name": "Midea PortaSplit", "url": f"{base}/p/1/x"}
+        if cart:
+            return await r.prepare_cart(product, quantity=quantity), app[STATE_KEY]
         res = await r.reserve(product, StoreStock("045", "Süd", 5, 11.8), dry_run=dry_run, quantity=quantity)
         return res, app[STATE_KEY]
     finally:
@@ -249,3 +255,32 @@ async def test_login_test_wrong_password(tmp_path):
     bad = Settings(obi_email=CREDS["obi_email"], obi_password="falsch")
     res, _ = await run(tmp_path, "ok", dry_run=True, settings=bad, login_test=True)
     assert res["result"] == "error", res
+
+
+
+# ------------------------------------------------------------------ Online-Warenkorb
+
+
+async def test_cart_prepare_delivery(tmp_path):
+    res, state = await run(tmp_path, "ok", dry_run=False, settings=Settings(**CREDS), cart=True)
+    assert res["result"] == "cart_ok", res
+    assert state["logged_in"] and state["channel"] == "delivery" and state["cart"] == 1
+    assert not state.get("submitted")
+
+
+async def test_cart_prepare_two_pieces(tmp_path):
+    res, state = await run(tmp_path, "ok", dry_run=False, settings=Settings(**CREDS), cart=True, quantity=2)
+    assert res["result"] == "cart_ok" and "2×" in res["message"], res
+    assert state["cart"] == 2
+
+
+async def test_cart_prepare_is_idempotent(tmp_path):
+    res, state = await run(tmp_path, "full-cart", dry_run=False, settings=Settings(**CREDS), cart=True)
+    assert res["result"] == "cart_ok" and "schon" in res["message"]
+    assert state["cart"] == 1
+
+
+async def test_cart_prepare_without_delivery(tmp_path):
+    res, state = await run(tmp_path, "no-delivery", dry_run=False, settings=Settings(**CREDS), cart=True)
+    assert res["result"] == "error" and "nicht möglich" in res["message"]
+    assert state["cart"] == 0

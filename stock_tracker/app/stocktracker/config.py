@@ -25,6 +25,7 @@ class Settings:
     proxy_url: str = ""
     auto_reserve_enabled: bool = False
     auto_reserve_dry_run: bool = True
+    online_cart_enabled: bool = False
     obi_email: str = ""
     obi_password: str = ""
     log_level: str = "info"
@@ -77,6 +78,7 @@ class Settings:
             "confirm_delay_seconds": self.confirm_delay_seconds,
             "auto_reserve_enabled": self.auto_reserve_enabled,
             "auto_reserve_dry_run": self.auto_reserve_dry_run,
+            "online_cart_enabled": self.online_cart_enabled,
             "obi_login_set": bool(self.obi_email and self.obi_password),
             "block_pause_minutes": self.block_pause_minutes,
             "proxy_set": bool(self.proxy_url),

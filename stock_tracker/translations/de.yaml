@@ -41,6 +41,9 @@ configuration:
   auto_reserve_dry_run:
     name: Nur Testlauf
     description: Läuft bis kurz vor den letzten Klick und hält dort an. Erst ausschalten, wenn der Testlauf geklappt hat.
+  online_cart_enabled:
+    name: Online-Warenkorb vorbereiten
+    description: Wird ein Produkt mit eingeschalteter Automatik online bestellbar, legt das Add-on es mit „Lieferung nach Hause“ in deinen OBI-Warenkorb. Bezahlen musst du selbst. Braucht das OBI-Konto.
   obi_email:
     name: OBI-Konto E-Mail
     description: Nur für die Auto-Reservierung. Bleibt nur auf diesem Gerät.

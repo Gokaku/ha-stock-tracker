@@ -55,6 +55,9 @@ Universeller Verfügbarkeits-Tracker als Home-Assistant-Add-on. Ein Adapter pro 
 - [x] Weitere PLZ für echten 100-km-Umkreis
 - [x] Echte Test-Reservierung aus der Oberfläche
 
+### v0.6.0 (fertig)
+- [x] Online-Warenkorb vorbereiten (Lieferung, Zielmenge, nie zur Kasse) – live geprüft
+
 ### Als Nächstes
 1. **Auf dem Pi verifizieren:** Antwortet OBI vom Heimanschluss genauso? 
 2. **Mit Konto testen:** „Anmeldung testen“, dann Testlauf mit günstigem Artikel; Schritte nach der Anmeldung anhand der Bildschirmfotos prüfen.

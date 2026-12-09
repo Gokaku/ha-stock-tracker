@@ -33,6 +33,8 @@ from .models import StoreStock
 _LOG = logging.getLogger(__name__)
 
 COOKIE_ACCEPT = re.compile(r"^(alle akzeptieren|alles akzeptieren|akzeptieren|alle cookies akzeptieren|zustimmen)$", re.I)
+CHANNEL_DELIVERY = re.compile(r"lieferung nach hause", re.I)
+DELIVERY_UNAVAILABLE = re.compile(r"lieferung nach hause\s*(derzeit\s+)?nicht möglich", re.I)
 CHANNEL_RESERVE = re.compile(r"reservieren\s*(&|und)\s*(im markt\s*)?abholen", re.I)
 ADD_TO_CART = re.compile(r"in den warenkorb", re.I)
 # Im Bestellablauf ist ein nacktes „Reservieren“ der Absende-Knopf -> immer als letzter Schritt behandeln,
@@ -89,20 +91,25 @@ class Reserver:
     async def reserve(
         self, product: dict[str, Any], store: StoreStock, dry_run: bool = True, quantity: int = 1,
     ) -> dict[str, Any]:
-        return await self._guarded(product, store, dry_run, max(1, min(int(quantity), 5)), login_only=False)
+        return await self._guarded(product, store, dry_run, max(1, min(int(quantity), 5)), mode="reserve")
+
+    async def prepare_cart(self, product: dict[str, Any], quantity: int = 1) -> dict[str, Any]:
+        """Online-Warenkorb vorbereiten: Artikel mit „Lieferung nach Hause“ in den Warenkorb – nie zur Kasse."""
+        return await self._guarded(product, StoreStock("online", "Online-Warenkorb", 0), False,
+                                   max(1, min(int(quantity), 5)), mode="cart")
 
     async def login_test(self) -> dict[str, Any]:
         """Nur anmelden (nichts in den Warenkorb). Die Anmeldung bleibt im Browserprofil gespeichert."""
-        return await self._guarded({"article": "login"}, StoreStock("-", "Anmeldung", 0), True, 1, login_only=True)
+        return await self._guarded({"article": "login"}, StoreStock("-", "Anmeldung", 0), True, 1, mode="login")
 
-    async def _guarded(self, product: dict, store: StoreStock, dry_run: bool, qty: int, login_only: bool) -> dict:
+    async def _guarded(self, product: dict, store: StoreStock, dry_run: bool, qty: int, mode: str) -> dict:
         async with self._lock:
             ts = datetime.now().strftime("%Y%m%d-%H%M%S")
             shots = self.shots_root / f"{ts}_{product['article']}_{store.store_id}"
             shots.mkdir(parents=True, exist_ok=True)
             run = _Run(self, product, store, dry_run, shots, qty)
             try:
-                job = run.login_check() if login_only else run.execute()
+                job = {"login": run.login_check, "cart": run.cart_prepare, "reserve": run.execute}[mode]()
                 return await asyncio.wait_for(job, timeout=180)
             except asyncio.TimeoutError:
                 await run.shot("zeitlimit")
@@ -337,6 +344,81 @@ class _Run:
         self.page = self.ctx.pages[0] if self.ctx.pages else await self.ctx.new_page()
         self.page.set_default_timeout(15000)
 
+    async def _ensure_login(self) -> bool:
+        """Mit Konto anmelden (falls hinterlegt). False, wenn kein Konto eingetragen ist."""
+        if not (self.o.s.obi_email and self.o.s.obi_password):
+            return False
+        await self.page.goto(f"{self.o.base_url}/login", wait_until="domcontentloaded")
+        await self.page.wait_for_timeout(2000)
+        await self._accept_cookies()
+        if await self._login_if_needed():
+            self.step("Angemeldet")
+        return True
+
+    async def cart_prepare(self) -> dict[str, Any]:
+        await self._start()
+        if not await self._ensure_login():
+            self.step("Hinweis: kein OBI-Konto – der Warenkorb liegt nur im Browser des Add-ons")
+        url = self.p.get("url") or product_url(self.p["article"])
+        name = (self.p.get("name") or "")[:25].lower()
+
+        # Liegt er schon drin (z. B. nach einem Neustart)? Dann nicht noch einmal hinzufügen.
+        count = await self._cart_count()
+        if count and name and name in (await self._visible_texts()).lower():
+            await self.shot("schon-im-warenkorb")
+            return self.result("cart_ok", "Liegt schon im Warenkorb")
+
+        self.step(f"Produktseite öffnen ({self.p['article']})")
+        resp = await self.page.goto(url, wait_until="domcontentloaded")
+        if resp is not None and resp.status in (404, 410, 503):
+            await self.shot("produktseite-offline")
+            return self.result("error", f"Produktseite offline (HTTP {resp.status})")
+        await self._accept_cookies()
+        if f"/p/{self.p['article']}" not in self.page.url:
+            return self.result("error", "Produktseite leitet auf einen anderen Artikel um – abgebrochen")
+        if DELIVERY_UNAVAILABLE.search(await self._visible_texts()):
+            await self.shot("keine-lieferung")
+            return self.result("error", "„Lieferung nach Hause“ ist gerade nicht möglich")
+        radio = self.page.get_by_role("radio", name=CHANNEL_DELIVERY)
+        if await radio.count():
+            if not await radio.first.is_enabled():
+                await self.shot("keine-lieferung")
+                return self.result("error", "„Lieferung nach Hause“ ist gerade nicht möglich")
+            if not await radio.first.is_checked():
+                await radio.first.check()
+                await self.page.wait_for_timeout(800)
+            self.step("„Lieferung nach Hause“ gewählt")
+        elif not CHANNEL_DELIVERY.search(await self._visible_texts()):
+            await self.shot("keine-lieferung")
+            return self.result("error", "Option „Lieferung nach Hause“ nicht gefunden")
+        await self.shot("lieferung")
+        if not await self._click_first(ADD_TO_CART, roles=("button",)):
+            return self.result("error", "Knopf „In den Warenkorb“ nicht gefunden")
+        self.step("In den Warenkorb gelegt")
+        await self.page.wait_for_timeout(2500)
+
+        before = count or 0
+        count = await self._cart_count(shot="warenkorb")
+        body = (await self._visible_texts()).lower()
+        if "zur abholung" in body and "lieferung" not in body:
+            await self._remove_from_cart()
+            return self.result("error", "Artikel landete als Abholung statt Lieferung im Warenkorb – entfernt")
+        actual = 1
+        if self.qty > 1:
+            if await self._cart_positions() == 1:
+                await self._set_quantity()
+                actual = await self._cart_count(shot="warenkorb-menge") or await self._quantity_value() or 1
+                if actual > self.qty:
+                    await self._remove_from_cart()
+                    return self.result("error", f"Menge ließ sich nicht sicher setzen ({actual} statt {self.qty}) – entfernt")
+                self.step(f"Menge auf {actual} gesetzt")
+            else:
+                self.step("Hinweis: weitere Artikel im Warenkorb – Menge bitte selbst anpassen")
+        if before:
+            self.step(f"Hinweis: im Warenkorb lagen schon {before} andere Artikel")
+        qty_text = f"{actual}× " if actual > 1 else ""
+        return self.result("cart_ok", f"{qty_text}im Warenkorb (Lieferung) – jetzt in der OBI-App bezahlen")
+
     async def login_check(self) -> dict[str, Any]:
         if not (self.o.s.obi_email and self.o.s.obi_password):
             return self.result("error", "Kein OBI-Konto in den Einstellungen hinterlegt")
@@ -377,7 +459,8 @@ class _Run:
         # 2. Warenkorb muss leer sein (sonst landen fremde Artikel in der Reservierung)
         count = await self._cart_count()
         if count:
-            return self.result("error", f"Warenkorb enthält schon {count} Artikel – bitte leeren, abgebrochen")
+            return self.result("error", f"Warenkorb enthält schon {count} Artikel (evtl. vom Online-Warenkorb) – "
+                                        "abgebrochen, bitte selbst reservieren")
 
         # 3. Markt setzen
         self.step(f"Markt setzen: {self.store.name} ({self.store.store_id})")

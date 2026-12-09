@@ -36,7 +36,7 @@
   };
   const RES = {
     reserved: "Reserviert", dry_run_ok: "Testlauf ok", dry_run_login: "Testlauf bis Anmeldung",
-    login_ok: "Anmeldung ok", error: "Fehlgeschlagen", unclear: "Unklar",
+    login_ok: "Anmeldung ok", cart_ok: "Im Warenkorb", error: "Fehlgeschlagen", unclear: "Unklar",
   };
 
   let data = null;
@@ -88,6 +88,7 @@
     if (s.market_stock_enabled && !s.postal_code_set) hints.push(["warn", "Marktbestand ist an, aber keine Postleitzahl eingetragen."]);
     if (s.auto_reserve_enabled && s.auto_reserve_dry_run) hints.push(["info", "Auto-Reservierung läuft im Testlauf – hält vor dem letzten Klick an."]);
     if (s.auto_reserve_enabled && !s.obi_login_set) hints.push(["warn", "Auto-Reservierung an, aber kein OBI-Konto hinterlegt."]);
+    if (s.online_cart_enabled && !s.obi_login_set) hints.push(["warn", "Online-Warenkorb an, aber kein OBI-Konto hinterlegt."]);
     const el = $("#hints");
     el.hidden = hints.length === 0;
     el.innerHTML = hints.map(([k, t]) => `<div class="hint ${k}"><span class="ico">${k === "warn" ? ICON.warn : ICON.info}</span><span>${t}</span></div>`).join("");
@@ -144,13 +145,13 @@
         </div>
         <div class="card tile">
           <div class="tile-row">
-            <span class="label">Auto-Reservierung</span>
-            <label class="switch" title="Auto-Reservierung für dieses Produkt">
-              <input type="checkbox" data-autores="${p.id}" ${p.auto_reserve ? "checked" : ""} aria-label="Auto-Reservierung">
+            <span class="label">Automatik</span>
+            <label class="switch" title="Automatik für dieses Produkt: reservieren und Online-Warenkorb">
+              <input type="checkbox" data-autores="${p.id}" ${p.auto_reserve ? "checked" : ""} aria-label="Automatik">
               <span class="track"></span>
             </label>
           </div>
-          <span class="small">${p.reserved_at ? `Reserviert ${esc(time(p.reserved_at))}` : (p.auto_reserve ? (data.settings.auto_reserve_enabled ? (data.settings.auto_reserve_dry_run ? "an · Testlauf" : "an · scharf") : "in den Einstellungen aus") : "aus")}</span>
+          <span class="small">${p.reserved_at ? `Reserviert ${esc(time(p.reserved_at))}` : automatik(p)}</span>
         </div>
 
         ${marketsOn ? `
@@ -174,6 +175,14 @@
         </div>
       </div>
     </article>`;
+  }
+
+  function automatik(p) {
+    if (!p.auto_reserve) return "aus";
+    const s = data.settings, parts = [];
+    if (s.auto_reserve_enabled) parts.push(s.auto_reserve_dry_run ? "Reservieren (Test)" : "Reservieren");
+    if (s.online_cart_enabled) parts.push("Warenkorb");
+    return parts.length ? parts.join(" · ") : "in den Einstellungen aus";
   }
 
   function renderReservations() {
@@ -207,6 +216,7 @@
           <span class="chip on">Pause bei Sperre: ${s.block_pause_minutes} Min.</span>
           <span class="chip ${s.notify_service ? "on" : ""}">${s.notify_service ? "notify." + esc(s.notify_service) : "kein Notify-Dienst"}</span>
           <span class="chip ${s.auto_reserve_enabled ? "on" : ""}">Auto-Reservierung ${s.auto_reserve_enabled ? (s.auto_reserve_dry_run ? "Testlauf" : "scharf") : "aus"}</span>
+          <span class="chip ${s.online_cart_enabled ? "on" : ""}">Online-Warenkorb ${s.online_cart_enabled ? "an" : "aus"}</span>
         </div>
         <div class="btn-row"><button class="pill" type="button" id="btn-test-push">Test-Push senden</button>
           ${s.obi_login_set ? `<button class="pill" type="button" id="btn-login-test">Anmeldung testen</button>` : ""}</div>
@@ -297,7 +307,8 @@
       <div class="btn-row">
         <button class="pill primary" type="button" data-save="${p.id}">Speichern</button>
         <button class="pill" type="button" data-restest="${p.id}">Reservierung testen</button>
-        ${data.settings.obi_login_set ? `<button class="pill quiet" type="button" data-resreal="${p.id}">Echt reservieren</button>` : ""}
+        ${data.settings.obi_login_set ? `<button class="pill quiet" type="button" data-resreal="${p.id}">Echt reservieren</button>
+        <button class="pill quiet" type="button" data-carttest="${p.id}">In Online-Warenkorb legen</button>` : ""}
         ${p.reserved_at ? `<button class="pill quiet" type="button" data-unreserve="${p.id}">Reserviert-Markierung löschen</button>` : ""}
         <button class="pill quiet" type="button" data-delete="${p.id}">Entfernen</button>
       </div>`);
@@ -374,6 +385,15 @@
       if (!confirm("Produkt wirklich entfernen?")) return;
       try { await api(`api/products/${t.dataset.delete}`, { method: "DELETE" }); closeSheet(); toast("Entfernt"); load(); }
       catch (e) { toast(e.message); }
+      return;
+    }
+    if (t.dataset.carttest) {
+      t.disabled = true; t.textContent = "Lege in den Warenkorb …";
+      try {
+        const r = await api(`api/products/${t.dataset.carttest}/cart-test`, { method: "POST" });
+        toast(`${RES[r.result] || r.result}: ${r.message || ""}`);
+        closeSheet(); load();
+      } catch (e) { const el = $("#ed-err"); el.textContent = e.message; el.hidden = false; t.disabled = false; t.textContent = "In Online-Warenkorb legen"; }
       return;
     }
     if (t.dataset.resreal) {
