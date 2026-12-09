@@ -79,6 +79,8 @@ def create_app(tracker: Tracker) -> web.Application:
             "next_online": tracker.next_online.isoformat() if tracker.next_online else None,
             "next_market": tracker.next_market.isoformat() if tracker.next_market else None,
             "online_errors": tracker.online_errors,
+            "blocked_until": tracker.blocked_until.isoformat() if tracker.is_blocked() else None,
+            "block_reason": tracker.block_reason if tracker.is_blocked() else None,
             "market_errors": tracker.market_errors,
             "products": [product_view(p) for p in db.products()],
             "events": db.events(limit=15),

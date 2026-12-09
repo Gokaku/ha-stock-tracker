@@ -26,6 +26,12 @@ configuration:
     description: Vor jedem Alarm wird nach dieser Zeit noch einmal geprüft.
   blind_alert_minutes:
     name: Warnung "Tracker blind" nach (min)
+  block_pause_minutes:
+    name: Pause bei Sperre (min)
+    description: Erkennt das Add-on eine Sperre durch OBI, stoppt es alle Abfragen so lange und meldet sich per Push.
+  proxy_url:
+    name: Proxy (optional)
+    description: Nur die Abfragen des Trackers laufen darüber, z. B. socks5://benutzer:passwort@host:1080 oder http://host:8080. Leer = direkt.
   auto_reserve_enabled:
     name: Automatisch reservieren
     description: Reserviert bei Marktbestand automatisch im nächsten Markt (nur Produkte mit aktivierter Auto-Reservierung).

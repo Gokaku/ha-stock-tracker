@@ -21,7 +21,7 @@ def test_next_delay_day_night_and_jitter():
     assert next_delay(s, at(3), 0, rng=lambda: 0.5) == pytest.approx(600)
     assert next_delay(s, at(12), 0, rng=lambda: 0.0) == pytest.approx(51)
     assert next_delay(s, at(12), 0, rng=lambda: 1.0) == pytest.approx(69)
-    assert next_delay(s, at(12), 0, rng=lambda: 0.5, market=True) == pytest.approx(120)
+    assert next_delay(s, at(12), 0, rng=lambda: 0.5, market=True) == pytest.approx(300)
 
 
 def test_next_delay_backoff_capped():
@@ -205,3 +205,46 @@ async def test_blind_alert_after_threshold(env):
     client.tiles = [obs(OnlineState.NICHT_BESTELLBAR)]
     await tr.check_online()
     assert not tr.blind(pid)
+
+
+# ------------------------------------------------------------- Sperre/Proxy
+from stocktracker.config import playwright_proxy  # noqa: E402
+from stocktracker.models import FetchError  # noqa: E402
+
+
+async def test_block_pauses_and_notifies_once(env):
+    tr, db, client, notifier, _, pid = env
+    err = FetchError("Suche gesperrt? (HTTP 404)", 404, blocked=True)
+    await tr.on_blocked(err)
+    await tr.on_blocked(err)
+    assert tr.is_blocked()
+    assert [p[0] for p in notifier.pushes] == ["OBI blockiert den Tracker"]
+    assert notifier.pushes[0][3] is False  # kein Wecker-Alarm für Sperren
+    await tr.on_unblocked()
+    assert not tr.is_blocked()
+    assert notifier.pushes[-1][0] == "OBI-Tracker läuft wieder"
+    await tr.on_unblocked()
+    assert len(notifier.pushes) == 2
+
+
+async def test_online_loop_pauses_on_block(env, monkeypatch):
+    tr, db, client, notifier, _, pid = env
+
+    async def blocked_search(query):
+        raise FetchError("Suche gesperrt? (HTTP 404)", 404, blocked=True)
+
+    client.search = blocked_search
+    task = asyncio.create_task(tr._online_loop())
+    await asyncio.sleep(0.2)
+    task.cancel()
+    assert tr.is_blocked()
+    assert client.search_calls == 0  # nur ein Versuch, dann Pause
+    assert tr.online_errors == 0      # Sperre zählt nicht als normaler Fehler
+
+
+def test_playwright_proxy():
+    assert playwright_proxy("") is None
+    assert playwright_proxy("http://u:p%40w@host:8080") == {
+        "server": "http://host:8080", "username": "u", "password": "p@w"}
+    assert playwright_proxy("socks5://host:1080") == {"server": "socks5://host:1080"}
+    assert playwright_proxy("socks5://u:p@host:1080") is None  # Chromium: SOCKS ohne Login

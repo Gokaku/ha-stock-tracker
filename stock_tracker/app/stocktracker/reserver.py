@@ -26,7 +26,7 @@ from typing import Any
 from urllib.parse import quote
 
 from .adapters.obi import BASE_URL, USER_AGENT, product_url
-from .config import Settings
+from .config import Settings, playwright_proxy
 from .models import StoreStock
 
 _LOG = logging.getLogger(__name__)
@@ -185,6 +185,14 @@ class _Run:
             except Exception:  # noqa: BLE001
                 continue
 
+    def _proxy(self) -> dict | None:
+        if not self.o.s.proxy_url:
+            return None
+        proxy = playwright_proxy(self.o.s.proxy_url)
+        if proxy is None:
+            self.step("Hinweis: Proxy für den Browser nicht nutzbar (SOCKS mit Login) – Reservierung läuft direkt")
+        return proxy
+
     # ------------------------------------------------------------------ Ablauf
     async def execute(self) -> dict[str, Any]:
         from playwright.async_api import async_playwright
@@ -198,6 +206,7 @@ class _Run:
             locale="de-DE",
             user_agent=USER_AGENT,
             viewport={"width": 1280, "height": 900},
+            proxy=self._proxy(),
         )
         self.page = self.ctx.pages[0] if self.ctx.pages else await self.ctx.new_page()
         self.page.set_default_timeout(15000)

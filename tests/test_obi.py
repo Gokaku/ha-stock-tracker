@@ -106,3 +106,64 @@ def test_article_from_input(text, expected):
 def test_urls():
     assert obi.search_url("porta split") == "https://www.obi.de/search/porta%20split/"
     assert obi.store_api_url("8620890") == "https://www.obi.de/api/pdp/v1/availability/sp/8620890"
+
+
+# ------------------------------------------------------------------ Sperren
+
+
+@pytest.mark.parametrize("status,body,search,expected", [
+    (403, "", False, True),
+    (429, "", False, True),
+    (404, "", True, True),       # Suche: OBI antwortet Bots mit 404
+    (404, "", False, False),     # Produktseite 404 = offline, keine Sperre
+    (503, "", False, False),     # Midea-Produktseite: offline, keine Sperre
+    (200, "<html>Please solve the CAPTCHA</html>", True, True),
+    (200, "<html>Access Denied</html>", False, True),
+])
+def test_looks_blocked(status, body, search, expected):
+    assert obi.looks_blocked(status, body, search=search) is expected
+
+
+def test_real_pages_are_not_blocks():
+    assert not obi.looks_blocked(200, read("obi_search_portasplit.html"), search=True)
+    assert not obi.looks_blocked(200, read("obi_pdp_instore_only.html"))
+    assert not obi.looks_blocked(503, read("obi_pdp_error_503.html"))
+
+
+class _Resp:
+    def __init__(self, status, text):
+        self.status, self._text = status, text
+
+    async def text(self, errors="strict"):
+        return self._text
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *a):
+        return False
+
+
+class _Session:
+    def __init__(self, status, text):
+        self.r = _Resp(status, text)
+
+    def get(self, url, **kw):
+        return self.r
+
+
+async def test_client_raises_blocked_on_search_404():
+    with pytest.raises(FetchError) as exc:
+        await obi.ObiClient(_Session(404, "")).search("portasplit")
+    assert exc.value.blocked
+
+
+async def test_client_market_429_blocked():
+    with pytest.raises(FetchError) as exc:
+        await obi.ObiClient(_Session(429, "")).store_stock("1", "12345")
+    assert exc.value.blocked
+
+
+async def test_client_product_503_is_offline():
+    obs, _ = await obi.ObiClient(_Session(503, read("obi_pdp_error_503.html"))).product_page("8620890")
+    assert obs.state is OnlineState.SEITE_OFFLINE

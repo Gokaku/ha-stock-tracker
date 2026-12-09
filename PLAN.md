@@ -34,6 +34,11 @@ Universeller Verfügbarkeits-Tracker als Home-Assistant-Add-on. Ein Adapter pro 
 - [x] Oberfläche im Onyx-Stil (Ingress)
 - [x] Tests: Parser, Ablauf, API, Reservierung gegen Test-Shop; CI
 
+### v0.2.0 (fertig)
+- [x] Sperr-Erkennung mit gemeinsamer Pause und Push
+- [x] Marktbestand alle 5 statt 2 Minuten
+- [x] Optionaler Proxy nur für den Tracker
+
 ### Als Nächstes
 1. **Auf dem Pi verifizieren:** Antwortet OBI vom Heimanschluss genauso? Echte Antwort der Marktbestands-Abfrage aus `/data/snapshots` als Fixture übernehmen (ersetzt die künstliche).
 2. **Reservierung live testen** mit einem günstigen Artikel im Testlauf; Button-Texte anhand der Bildschirmfotos anpassen.

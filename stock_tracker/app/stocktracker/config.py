@@ -17,9 +17,11 @@ class Settings:
     day_end: str = "22:00"
     day_interval_seconds: int = 60
     night_interval_seconds: int = 600
-    market_interval_seconds: int = 120
+    market_interval_seconds: int = 300
     confirm_delay_seconds: int = 15
     blind_alert_minutes: int = 60
+    block_pause_minutes: int = 60
+    proxy_url: str = ""
     auto_reserve_enabled: bool = False
     auto_reserve_dry_run: bool = True
     obi_email: str = ""
@@ -62,4 +64,24 @@ class Settings:
             "auto_reserve_enabled": self.auto_reserve_enabled,
             "auto_reserve_dry_run": self.auto_reserve_dry_run,
             "obi_login_set": bool(self.obi_email and self.obi_password),
+            "block_pause_minutes": self.block_pause_minutes,
+            "proxy_set": bool(self.proxy_url),
         }
+
+
+def playwright_proxy(proxy_url: str) -> dict | None:
+    """Proxy-Angabe für Playwright. Chromium kann SOCKS nicht mit Login."""
+    from urllib.parse import unquote, urlparse
+
+    if not proxy_url:
+        return None
+    u = urlparse(proxy_url)
+    if not u.scheme or not u.hostname:
+        return None
+    if u.scheme.startswith("socks") and u.username:
+        return None
+    proxy: dict = {"server": f"{u.scheme}://{u.hostname}:{u.port}" if u.port else f"{u.scheme}://{u.hostname}"}
+    if u.username:
+        proxy["username"] = unquote(u.username)
+        proxy["password"] = unquote(u.password or "")
+    return proxy

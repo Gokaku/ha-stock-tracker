@@ -349,6 +349,28 @@ def parse_store_availability(article: str, data: Any) -> StoreObservation:
     )
 
 
+# ------------------------------------------------------------------- Sperren
+
+BLOCK_STATUS = {401, 403, 429}
+_BLOCK_MARKERS = re.compile(
+    r"(captcha|access denied|request unsuccessful|zugriff verweigert|"
+    r"too many requests|unusual traffic|bot protection|challenge-platform|_incapsula_)",
+    re.I,
+)
+
+
+def looks_blocked(status: int, body: str, *, search: bool = False) -> bool:
+    """Sieht die Antwort nach einer Sperre aus (statt nach einem normalen Fehler)?"""
+    if status in BLOCK_STATUS:
+        return True
+    if search and status == 404:
+        return True  # OBI antwortet auf erkannte Bots bei der Suche mit 404
+    if status == 200 and _BLOCK_MARKERS.search(body[:20000]) and "data-find-artikelnummer" not in body \
+            and "__NUXT_DATA__" not in body and "pickupStores" not in body:
+        return True
+    return False
+
+
 # ------------------------------------------------------------------- Netzabrufe
 
 
@@ -378,13 +400,16 @@ class ObiClient:
 
     async def search(self, query: str) -> tuple[dict[str, OnlineObservation], str]:
         status, html = await self._get(search_url(query))
+        if looks_blocked(status, html, search=True):
+            raise FetchError(f"Suche gesperrt? (HTTP {status})", status, blocked=True)
         if status != 200:
-            # OBI antwortet auf erkannte Bots mit 404
             raise FetchError(f"Suche antwortet mit HTTP {status}", status)
         return parse_search_tiles(html), html
 
     async def product_page(self, article: str, url: str | None = None) -> tuple[OnlineObservation, str]:
         status, html = await self._get(url or product_url(article))
+        if looks_blocked(status, html):
+            raise FetchError(f"Produktseite gesperrt? (HTTP {status})", status, blocked=True)
         return parse_product_page(article, status, html), html
 
     async def store_stock(self, article: str, postal_code: str) -> tuple[StoreObservation, str]:
@@ -393,6 +418,8 @@ class ObiClient:
             params={"lang": "de-DE", "postalCode": postal_code, "quantity": "1"},
             headers={"Accept": "application/json"},
         )
+        if looks_blocked(status, text):
+            raise FetchError(f"Marktbestand gesperrt? (HTTP {status})", status, blocked=True)
         if status != 200:
             raise FetchError(f"Marktbestand antwortet mit HTTP {status}", status)
         try:

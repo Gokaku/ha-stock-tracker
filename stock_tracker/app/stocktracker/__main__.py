@@ -29,7 +29,14 @@ async def main(options: Path, data: Path, port: int, no_tracker: bool) -> None:
     storage = Storage(data / "stocktracker.db")
 
     jar = aiohttp.CookieJar()
-    async with aiohttp.ClientSession(cookie_jar=jar) as obi_session, aiohttp.ClientSession() as ha_session:
+    connector = None
+    if settings.proxy_url:
+        from aiohttp_socks import ProxyConnector
+
+        connector = ProxyConnector.from_url(settings.proxy_url)
+        log.info("Abrufe laufen über den eingetragenen Proxy")
+    async with aiohttp.ClientSession(cookie_jar=jar, connector=connector) as obi_session, \
+            aiohttp.ClientSession() as ha_session:
         tracker = Tracker(
             settings, storage, ObiClient(obi_session), Notifier(ha_session, settings.notify_service),
             data, reserver=Reserver(settings, data),

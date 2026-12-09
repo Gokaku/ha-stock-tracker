@@ -71,3 +71,16 @@ def test_query_from_url():
     assert _query_from_url("https://www.obi.de/p/8620890/midea-mobile-split-klimaanlage-portasplit") == \
         "midea mobile split klimaanlage portasplit"
     assert _query_from_url("8620890") == ""
+
+
+async def test_state_hides_proxy(tmp_path):
+    s = Settings(proxy_url="socks5://nutzer:geheimpw@proxy.example:1080")
+    tr = Tracker(s, Storage(tmp_path / "p.db"), FakeClient(), FakeNotifier(), tmp_path)
+    c = TestClient(TestServer(create_app(tr)))
+    await c.start_server()
+    try:
+        text = await (await c.get("/api/state")).text()
+        assert "geheimpw" not in text and "proxy.example" not in text
+        assert '"proxy_set": true' in text
+    finally:
+        await c.close()

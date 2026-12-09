@@ -17,14 +17,21 @@
 |---|---|---|
 | Online bestellbar | Produktkachel auf der OBI-Suchseite | tagsüber jede Minute, nachts alle 10 Min. |
 | Ersatz, falls die Kachel fehlt | Produktseite (503/404 = „Produktseite offline“) | wie oben |
-| Marktbestand im Umkreis | OBIs Verfügbarkeitsabfrage mit deiner PLZ | tagsüber alle 2 Min. |
+| Marktbestand im Umkreis | OBIs Verfügbarkeitsabfrage mit deiner PLZ | tagsüber alle 5 Min. |
 
 * Vor jedem Alarm wird nach 15 Sekunden **noch einmal geprüft**, damit eine kurz falsch geladene Seite keinen Fehlalarm auslöst.
-* Bei Fehlern (z. B. Sperre durch OBI) wird das Intervall automatisch **verdoppelt**, bis maximal 30 Minuten.
+* Bei normalen Fehlern (z. B. Zeitüberschreitung) wird das Intervall automatisch **verdoppelt**, bis maximal 30 Minuten.
 * Findet das Add-on länger als 60 Minuten keinen gültigen Status, kommt die Warnung **„Tracker blind“**.
 * Bei jeder Änderung wird ein **Beleg** (Seitenkopie) unter `/data/snapshots` gespeichert. Die Oberfläche zeigt, wie viele Minuten ein Artikel jeweils verfügbar war.
 
 Hinweis zum Marktbestand: OBI sperrt diese Abfrage in seiner `robots.txt` für Bots. Sie läuft ohne Login. Wenn du das nicht willst, schalte **Marktbestand prüfen** aus.
+
+## Schutz vor einer Sperre deiner IP
+
+* **Sperr-Erkennung:** Antwortet OBI mit 401, 403 oder 429, mit 404 auf der Suchseite oder mit einer Captcha-Seite, stoppt das Add-on sofort **alle** Abfragen für die eingestellte Pause (Standard 60 Minuten). Du bekommst einen Push, und noch einen, sobald es wieder läuft. Danach versucht es genau eine Abfrage; ist die wieder gesperrt, folgt die nächste Pause ohne weiteren Push.
+* **Zurückhaltende Intervalle:** Online-Status über die erlaubte Suchseite jede Minute, die für Bots gesperrte Marktbestands-Abfrage nur alle 5 Minuten.
+* **Proxy (optional):** Unter **Proxy** kannst du z. B. den SOCKS5- oder HTTP-Proxy eines VPN-Anbieters eintragen (`socks5://benutzer:passwort@host:1080`). Dann laufen nur die Abfragen des Trackers darüber, nicht dein restliches Internet. Der Browser für die Reservierung kann SOCKS5 nicht mit Benutzername/Passwort nutzen und läuft in dem Fall direkt; ein HTTP-Proxy mit Login funktioniert für beides.
+* **Falls es doch passiert:** Zum Bestellen das Handy über mobile Daten nutzen (andere IP). Bei den meisten Anschlüssen bringt ein Neuverbinden des Routers eine neue IP (Fritz!Box: Internet → Online-Monitor → Neu verbinden).
 
 ## Entitäten in Home Assistant
 

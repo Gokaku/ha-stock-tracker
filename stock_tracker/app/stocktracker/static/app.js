@@ -73,6 +73,7 @@
   function renderHints() {
     const s = data.settings;
     const hints = [];
+    if (data.blocked_until) hints.push(["warn", `OBI blockiert gerade die Abfragen – Pause bis ${esc(time(data.blocked_until))}. Zum Bestellen das Handy über mobile Daten nutzen.`]);
     const blind = data.products.filter((p) => p.blind);
     if (blind.length) hints.push(["warn", `Tracker blind: ${blind.map((p) => esc(p.name || p.article)).join(", ")} – kein gültiger Status.`]);
     if (data.online_errors > 0) hints.push(["warn", `Online-Prüfung zuletzt ${data.online_errors}× fehlgeschlagen – Intervall wird automatisch verlängert.`]);
@@ -195,6 +196,8 @@
           <span class="chip on">Tag ${esc(s.day_start)}–${esc(s.day_end)}: alle ${s.day_interval_seconds} s</span>
           <span class="chip on">Nachts: alle ${Math.round(s.night_interval_seconds / 60)} Min.</span>
           <span class="chip ${s.market_stock_enabled ? "on" : ""}">Marktbestand ${s.market_stock_enabled ? `alle ${Math.round(s.market_interval_seconds / 60)} Min. · ${s.radius_km} km` : "aus"}</span>
+          <span class="chip ${s.proxy_set ? "on" : ""}">${s.proxy_set ? "über Proxy" : "direkt, ohne Proxy"}</span>
+          <span class="chip on">Pause bei Sperre: ${s.block_pause_minutes} Min.</span>
           <span class="chip ${s.notify_service ? "on" : ""}">${s.notify_service ? "notify." + esc(s.notify_service) : "kein Notify-Dienst"}</span>
           <span class="chip ${s.auto_reserve_enabled ? "on" : ""}">Auto-Reservierung ${s.auto_reserve_enabled ? (s.auto_reserve_dry_run ? "Testlauf" : "scharf") : "aus"}</span>
         </div>
@@ -206,7 +209,9 @@
     if (!data) return;
     const s = data.settings;
     const n = data.products.length;
-    $("#subline").textContent = `${n} ${n === 1 ? "Produkt" : "Produkte"} · nächste Prüfung ${data.next_online ? time(data.next_online) : "–"}`;
+    $("#subline").textContent = data.blocked_until
+      ? `${n} ${n === 1 ? "Produkt" : "Produkte"} · pausiert bis ${time(data.blocked_until)}`
+      : `${n} ${n === 1 ? "Produkt" : "Produkte"} · nächste Prüfung ${data.next_online ? time(data.next_online) : "–"}`;
     renderHints();
     $("#products").innerHTML = n ? data.products.map(renderProduct).join("")
       : `<div class="card"><p class="empty">Noch kein Produkt. Füge unten deinen ersten Artikel hinzu.</p></div>`;

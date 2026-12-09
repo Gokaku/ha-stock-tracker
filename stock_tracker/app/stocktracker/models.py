@@ -80,6 +80,7 @@ class StoreObservation:
 class FetchError(Exception):
     """Abruf fehlgeschlagen (Netzwerk, Sperre, unerwartete Antwort)."""
 
-    def __init__(self, message: str, status: int | None = None):
+    def __init__(self, message: str, status: int | None = None, blocked: bool = False):
         super().__init__(message)
         self.status = status
+        self.blocked = blocked  # Shop hat den Abruf vermutlich gesperrt

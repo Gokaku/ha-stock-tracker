@@ -79,6 +79,8 @@ class Tracker:
         self._blind_alerted: set[int] = set()
         self._published: dict[str, tuple] = {}
         self._reserve_tasks: set[asyncio.Task] = set()
+        self.blocked_until: datetime | None = None
+        self.block_reason: str | None = None
 
     # ------------------------------------------------------------- Steuerung
     def check_now(self) -> None:
@@ -93,12 +95,52 @@ class Tracker:
         except asyncio.TimeoutError:
             pass
 
+    # ------------------------------------------------------------- Sperre
+    def is_blocked(self, now: datetime | None = None) -> bool:
+        now = now or datetime.now(timezone.utc)
+        return self.blocked_until is not None and now < self.blocked_until
+
+    async def on_blocked(self, err: FetchError) -> None:
+        """Sperre erkannt: alle Abfragen pausieren, einmal melden."""
+        first = self.blocked_until is None
+        self.blocked_until = datetime.now(timezone.utc) + timedelta(minutes=self.s.block_pause_minutes)
+        self.block_reason = str(err)
+        local = self.blocked_until.astimezone().strftime("%H:%M")
+        _LOG.warning("Sperre erkannt (%s) – Pause bis %s", err, local)
+        self.db.add_event(None, "blocked", f"Sperre erkannt – Pause bis {local}", {"error": str(err)})
+        if first:
+            await self.notifier.push(
+                "OBI blockiert den Tracker",
+                f"{err}. Alle Abfragen pausieren bis {local}. "
+                "Zum Bestellen das Handy über mobile Daten nutzen.",
+                None, critical=False, tag="stock-tracker-blocked",
+            )
+
+    async def on_unblocked(self) -> None:
+        if self.blocked_until is None:
+            return
+        self.blocked_until = None
+        self.block_reason = None
+        self.db.add_event(None, "blocked", "Sperre aufgehoben – Abfragen laufen wieder", None)
+        await self.notifier.push("OBI-Tracker läuft wieder", "Die Abfragen funktionieren wieder.",
+                                 None, critical=False, tag="stock-tracker-blocked")
+
+    async def _wait_if_blocked(self) -> None:
+        while self.is_blocked():
+            remaining = (self.blocked_until - datetime.now(timezone.utc)).total_seconds()
+            await asyncio.sleep(max(1.0, min(remaining, 60.0)))
+
     async def _online_loop(self) -> None:
         while True:
+            await self._wait_if_blocked()
             try:
                 await self.check_online()
                 self.online_errors = 0
+                await self.on_unblocked()
             except FetchError as err:
+                if err.blocked:
+                    await self.on_blocked(err)
+                    continue
                 self.online_errors += 1
                 _LOG.warning("Online-Prüfung fehlgeschlagen (%s): %s", self.online_errors, err)
                 self.db.add_event(None, "error", "Online-Prüfung fehlgeschlagen", {"error": str(err)})
@@ -114,11 +156,15 @@ class Tracker:
     async def _market_loop(self) -> None:
         await asyncio.sleep(5)
         while True:
+            await self._wait_if_blocked()
             if self.s.market_stock_enabled and self.s.postal_code:
                 try:
                     await self.check_markets()
                     self.market_errors = 0
                 except FetchError as err:
+                    if err.blocked:
+                        await self.on_blocked(err)
+                        continue
                     self.market_errors += 1
                     _LOG.warning("Marktbestand fehlgeschlagen (%s): %s", self.market_errors, err)
                     self.db.add_event(None, "error", "Marktbestand fehlgeschlagen", {"error": str(err)})
