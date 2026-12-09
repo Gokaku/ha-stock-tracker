@@ -1,0 +1,73 @@
+from pathlib import Path
+
+import pytest
+from aiohttp.test_utils import TestClient, TestServer
+
+from stocktracker.config import Settings
+from stocktracker.storage import Storage
+from stocktracker.tracker import Tracker
+from stocktracker.web import _query_from_url, create_app
+
+from test_tracker import FakeClient, FakeNotifier
+
+
+@pytest.fixture
+async def client(tmp_path: Path):
+    s = Settings(obi_email="geheim@example.org", obi_password="geheim", postal_code="12345")
+    tr = Tracker(s, Storage(tmp_path / "w.db"), FakeClient(), FakeNotifier(), tmp_path)
+    c = TestClient(TestServer(create_app(tr)))
+    await c.start_server()
+    yield c
+    await c.close()
+
+
+async def test_index_and_state_hide_secrets(client):
+    r = await client.get("/")
+    assert r.status == 200 and "Stock Tracker" in await r.text()
+    r = await client.get("/api/state")
+    text = await r.text()
+    assert "geheim" not in text and "12345" not in text
+    data = await r.json()
+    assert data["settings"]["obi_login_set"] is True
+    assert data["settings"]["postal_code_set"] is True
+
+
+async def test_add_update_delete_product(client):
+    r = await client.post("/api/products", json={
+        "input": "https://www.obi.de/p/8620890/midea-mobile-split-klimaanlage-portasplit",
+        "discount_pct": "15", "max_price": "950,00",
+    })
+    assert r.status == 200
+    pid = (await r.json())["id"]
+    data = await (await client.get("/api/state")).json()
+    p = data["products"][0]
+    assert p["article"] == "8620890"
+    assert p["search_query"] == "midea mobile split klimaanlage portasplit"
+    assert p["discount_pct"] == 15 and p["max_price"] == 950
+
+    r = await client.post("/api/products", json={"input": "8620890"})
+    assert r.status == 409
+
+    r = await client.patch(f"/api/products/{pid}", json={"auto_reserve": True, "search_query": "portasplit"})
+    assert r.status == 200
+    p = (await (await client.get("/api/state")).json())["products"][0]
+    assert p["auto_reserve"] == 1 and p["search_query"] == "portasplit"
+
+    assert (await client.delete(f"/api/products/{pid}")).status == 200
+    assert (await (await client.get("/api/state")).json())["products"] == []
+
+
+async def test_invalid_input(client):
+    r = await client.post("/api/products", json={"input": "hallo"})
+    assert r.status == 400
+
+
+async def test_shot_path_traversal_blocked(client):
+    r = await client.get("/api/reservations/1/shots/..%2F..%2Fetc%2Fpasswd")
+    assert r.status == 404
+
+
+def test_query_from_url():
+    assert _query_from_url("https://www.obi.de/p/8620890/midea-mobile-split-klimaanlage-portasplit") == \
+        "midea mobile split klimaanlage portasplit"
+    assert _query_from_url("8620890") == ""

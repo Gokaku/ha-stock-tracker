@@ -1,0 +1,19 @@
+# Laufzeitdaten – bleiben auf dem Gerät, nie ins Repo
+data/
+*.db
+*.db-journal
+*.sqlite*
+snapshots/
+reservations/
+browser-profile/
+options.json
+secrets.yaml
+.env
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+.pytest_cache/
+*.egg-info/

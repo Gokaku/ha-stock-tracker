@@ -1,0 +1,65 @@
+"""Einstellungen aus /data/options.json (vom Supervisor geschrieben)."""
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass, fields
+from datetime import time
+from pathlib import Path
+
+
+@dataclass
+class Settings:
+    notify_service: str = ""
+    postal_code: str = ""
+    radius_km: int = 100
+    market_stock_enabled: bool = True
+    day_start: str = "07:00"
+    day_end: str = "22:00"
+    day_interval_seconds: int = 60
+    night_interval_seconds: int = 600
+    market_interval_seconds: int = 120
+    confirm_delay_seconds: int = 15
+    blind_alert_minutes: int = 60
+    auto_reserve_enabled: bool = False
+    auto_reserve_dry_run: bool = True
+    obi_email: str = ""
+    obi_password: str = ""
+    log_level: str = "info"
+
+    @classmethod
+    def load(cls, path: Path) -> "Settings":
+        data: dict = {}
+        if path.exists():
+            data = json.loads(path.read_text(encoding="utf-8"))
+        known = {f.name for f in fields(cls)}
+        clean = {k: v for k, v in data.items() if k in known and v is not None}
+        return cls(**clean)
+
+    @staticmethod
+    def _parse_time(value: str) -> time:
+        h, m = value.split(":")
+        return time(int(h) % 24, int(m) % 60)
+
+    def is_day(self, now: time) -> bool:
+        start, end = self._parse_time(self.day_start), self._parse_time(self.day_end)
+        if start <= end:
+            return start <= now < end
+        return now >= start or now < end  # Zeitraum über Mitternacht
+
+    def public_dict(self) -> dict:
+        """Für die Oberfläche – ohne Zugangsdaten."""
+        return {
+            "notify_service": self.notify_service,
+            "postal_code_set": bool(self.postal_code),
+            "radius_km": self.radius_km,
+            "market_stock_enabled": self.market_stock_enabled,
+            "day_start": self.day_start,
+            "day_end": self.day_end,
+            "day_interval_seconds": self.day_interval_seconds,
+            "night_interval_seconds": self.night_interval_seconds,
+            "market_interval_seconds": self.market_interval_seconds,
+            "confirm_delay_seconds": self.confirm_delay_seconds,
+            "auto_reserve_enabled": self.auto_reserve_enabled,
+            "auto_reserve_dry_run": self.auto_reserve_dry_run,
+            "obi_login_set": bool(self.obi_email and self.obi_password),
+        }

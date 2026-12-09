@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="dark">
+  <title>Stock Tracker</title>
+  <link rel="stylesheet" href="static/app.css">
+</head>
+<body>
+  <main class="page">
+    <header class="top">
+      <div>
+        <h1>Stock Tracker</h1>
+        <p class="sub" id="subline">Lädt …</p>
+      </div>
+      <button class="round" id="btn-refresh" type="button" aria-label="Alle jetzt prüfen" title="Alle jetzt prüfen">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M17.65 6.35A7.95 7.95 0 0 0 12 4a8 8 0 1 0 7.75 10h-2.08A6 6 0 1 1 12 6c1.66 0 3.14.69 4.22 1.78L13 11h7V4z"/></svg>
+      </button>
+    </header>
+
+    <section id="hints" class="hints" hidden></section>
+    <section id="products"></section>
+
+    <button class="card wide action add" id="btn-add" type="button">
+      <span class="add-plus" aria-hidden="true">+</span>
+      <span><span class="label">Produkt hinzufügen</span><span class="sub">OBI-Link oder Artikelnummer</span></span>
+    </button>
+
+    <section id="reservations"></section>
+    <section id="settings"></section>
+    <p class="foot" id="foot"></p>
+  </main>
+
+  <div class="sheet-backdrop" id="sheet" hidden>
+    <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="sheet-title">
+      <div class="sheet-head">
+        <h2 id="sheet-title"></h2>
+        <button class="round small" type="button" data-close aria-label="Schließen">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </div>
+      <div id="sheet-body"></div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast" role="status" hidden></div>
+  <script src="static/app.js"></script>
+</body>
+</html>

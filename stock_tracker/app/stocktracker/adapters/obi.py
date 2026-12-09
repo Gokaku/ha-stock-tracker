@@ -1,0 +1,402 @@
+"""OBI-Adapter.
+
+Quellen (Stand Dezember 2026, gegen echtes OBI-HTML geprüft):
+
+* Suchergebnisseite ``/search/<begriff>/`` – jede Produktkachel trägt
+  ``data-find-artikelnummer`` und eine Markierung
+  ``data-ui-name="find-online-bestellbar"`` bzw. ``find-online-nicht_bestellbar``.
+  Hauptquelle für die Online-Bestellbarkeit, laut robots.txt erlaubt.
+* Produktseite ``/p/<artikel>/<slug>`` – JSON-LD (Preis, schema.org-Verfügbarkeit)
+  und Nuxt-Payload (``buyboxStates.homeDeliveryAvailable``,
+  ``reserveAndCollectAvailable``). Zusatzquelle. Antwortet die Seite mit 503/404,
+  ist das ein eigener Zustand (``SEITE_OFFLINE``), kein Fehler.
+* Marktbestand ``/api/pdp/v1/availability/sp/<artikel>?postalCode=…`` – liefert
+  ``pickupStores`` mit ``availableQuantity`` für Märkte um eine PLZ. Diese
+  Abfrage ist laut robots.txt für Bots gesperrt und deshalb nur aktiv, wenn
+  ``market_stock_enabled`` eingeschaltet ist.
+"""
+from __future__ import annotations
+
+import json
+import logging
+import re
+from typing import Any
+from urllib.parse import quote
+
+from bs4 import BeautifulSoup
+
+from ..models import (
+    FetchError,
+    OnlineObservation,
+    OnlineState,
+    StoreObservation,
+    StoreStock,
+)
+
+_LOG = logging.getLogger(__name__)
+
+BASE_URL = "https://www.obi.de"
+USER_AGENT = (
+    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) "
+    "Chrome/131.0 Safari/537.36"
+)
+HEADERS = {
+    "User-Agent": USER_AGENT,
+    "Accept-Language": "de-DE,de;q=0.9",
+    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+}
+
+_TILE_ONLINE = {
+    "find-online-bestellbar": OnlineState.BESTELLBAR,
+    "find-online-nicht_bestellbar": OnlineState.NICHT_BESTELLBAR,
+}
+_PRICE_RE = re.compile(r"Preis:\s*([\d.]+,\d{2})\s*€")
+_ARTICLE_RE = re.compile(r"/p/(\d{5,14})(?:/|$)")
+
+
+def search_url(query: str) -> str:
+    return f"{BASE_URL}/search/{quote(query.strip(), safe='')}/"
+
+
+def product_url(article: str, slug: str | None = None) -> str:
+    return f"{BASE_URL}/p/{article}/{slug}" if slug else f"{BASE_URL}/p/{article}/"
+
+
+def store_api_url(article: str) -> str:
+    return f"{BASE_URL}/api/pdp/v1/availability/sp/{article}"
+
+
+def article_from_input(text: str) -> str | None:
+    """Artikelnummer aus Nummer oder OBI-Link lesen."""
+    text = text.strip()
+    if text.isdigit() and 5 <= len(text) <= 14:
+        return text
+    m = _ARTICLE_RE.search(text)
+    return m.group(1) if m else None
+
+
+def parse_price(text: str) -> float | None:
+    m = _PRICE_RE.search(text)
+    if not m:
+        return None
+    return float(m.group(1).replace(".", "").replace(",", "."))
+
+
+# --------------------------------------------------------------------------- Suche
+
+
+def parse_search_tiles(html: str) -> dict[str, OnlineObservation]:
+    """Alle Produktkacheln einer Suchergebnisseite auslesen."""
+    soup = BeautifulSoup(html, "html.parser")
+    result: dict[str, OnlineObservation] = {}
+    for tile in soup.select('[data-ui-name="find-artikelkachel"]'):
+        article = tile.get("data-find-artikelnummer")
+        if not article:
+            continue
+        marker_el = tile.select_one('[data-ui-name^="find-online-"]')
+        marker = marker_el.get("data-ui-name") if marker_el else None
+        state = _TILE_ONLINE.get(marker or "", OnlineState.UNBEKANNT)
+        name_el = tile.select_one('[data-ui-name="find-artikelkachel-detailseitenUrl"]')
+        price_el = tile.select_one('[data-ui-name="find-artikelkachel-preise"]')
+        href = name_el.get("href") if name_el else None
+        result[article] = OnlineObservation(
+            article=article,
+            state=state,
+            price=parse_price(price_el.get_text(" ", strip=True)) if price_el else None,
+            name=name_el.get_text(" ", strip=True) if name_el else None,
+            url=(BASE_URL + href) if href and href.startswith("/") else href,
+            source="search-tile",
+            evidence=marker or "keine Online-Markierung in der Kachel",
+        )
+    return result
+
+
+# ------------------------------------------------------------------- Produktseite
+
+
+def _decode_nuxt(payload: list[Any]) -> Any:
+    """Nuxt-3-Payload (devalue-Format) in normale Python-Objekte umwandeln."""
+    wrappers = {"Ref", "Reactive", "ShallowRef", "ShallowReactive", "EmptyRef", "EmptyShallowRef"}
+    cache: dict[int, Any] = {}
+
+    def resolve(idx: Any, depth: int = 0) -> Any:
+        if not isinstance(idx, int) or idx < 0 or idx >= len(payload) or depth > 60:
+            return None
+        if idx in cache:
+            return cache[idx]
+        val = payload[idx]
+        if isinstance(val, dict):
+            out: dict[str, Any] = {}
+            cache[idx] = out
+            for k, v in val.items():
+                out[k] = resolve(v, depth + 1)
+            return out
+        if isinstance(val, list):
+            if len(val) == 2 and isinstance(val[0], str) and val[0] in wrappers:
+                res = resolve(val[1], depth + 1)
+                cache[idx] = res
+                return res
+            if val and isinstance(val[0], str) and val[0] in {"Set", "Map", "Date", "Reactive"}:
+                cache[idx] = None
+                return None
+            out_list: list[Any] = []
+            cache[idx] = out_list
+            out_list.extend(resolve(v, depth + 1) for v in val)
+            return out_list
+        cache[idx] = val
+        return val
+
+    return resolve(0)
+
+
+def _find_key(obj: Any, key: str, depth: int = 0) -> Any:
+    if depth > 40:
+        return None
+    if isinstance(obj, dict):
+        if key in obj:
+            return obj[key]
+        for v in obj.values():
+            r = _find_key(v, key, depth + 1)
+            if r is not None:
+                return r
+    elif isinstance(obj, list):
+        for v in obj:
+            r = _find_key(v, key, depth + 1)
+            if r is not None:
+                return r
+    return None
+
+
+def _buybox_states(html: str) -> dict[str, Any] | None:
+    m = re.search(r'<script[^>]*id="__NUXT_DATA__"[^>]*>(.*?)</script>', html, re.S)
+    if not m:
+        return None
+    try:
+        raw = json.loads(m.group(1))
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(raw, list):
+        return None
+    found = _find_key(_decode_nuxt(raw), "buyboxStates")
+    if isinstance(found, dict):
+        return found
+    # Fallback: das Objekt mit den Buybox-Flags direkt auflösen
+    for i, v in enumerate(raw):
+        if isinstance(v, dict) and "homeDeliveryAvailable" in v:
+            return _resolve_single(raw, i)
+    return None
+
+
+def _resolve_single(raw: list[Any], idx: int) -> dict[str, Any] | None:
+    wrappers = {"Ref", "Reactive", "ShallowRef", "ShallowReactive"}
+
+    def res(i: Any, d: int = 0) -> Any:
+        if not isinstance(i, int) or i < 0 or i >= len(raw) or d > 30:
+            return None
+        v = raw[i]
+        if isinstance(v, dict):
+            return {k: res(x, d + 1) for k, x in v.items()}
+        if isinstance(v, list):
+            if len(v) == 2 and isinstance(v[0], str) and v[0] in wrappers:
+                return res(v[1], d + 1)
+            return [res(x, d + 1) for x in v]
+        return v
+
+    out = res(idx)
+    return out if isinstance(out, dict) else None
+
+
+def _jsonld_offer(html: str) -> dict[str, Any]:
+    info: dict[str, Any] = {}
+    for m in re.finditer(r'<script[^>]*application/ld\+json[^>]*>(.*?)</script>', html, re.S):
+        try:
+            data = json.loads(m.group(1))
+        except json.JSONDecodeError:
+            continue
+        stack = [data]
+        while stack:
+            cur = stack.pop()
+            if isinstance(cur, list):
+                stack.extend(cur)
+            elif isinstance(cur, dict):
+                if cur.get("@type") == "Product":
+                    info.setdefault("name", cur.get("name"))
+                    info.setdefault("sku", cur.get("sku"))
+                if cur.get("@type") == "Offer":
+                    info.setdefault("price", cur.get("price"))
+                    info.setdefault("availability", cur.get("availability"))
+                    info.setdefault("url", cur.get("url"))
+                stack.extend(cur.values())
+    return info
+
+
+def parse_product_page(article: str, status: int, html: str) -> OnlineObservation:
+    """Produktseite auswerten. 503/404/410 gelten als ``SEITE_OFFLINE``."""
+    if status in (404, 410, 503):
+        return OnlineObservation(
+            article=article,
+            state=OnlineState.SEITE_OFFLINE,
+            source="pdp-status",
+            evidence=f"HTTP {status}",
+        )
+    if status != 200:
+        raise FetchError(f"Produktseite antwortet mit HTTP {status}", status)
+
+    offer = _jsonld_offer(html)
+    states = _buybox_states(html)
+    price = offer.get("price")
+    try:
+        price = float(price) if price is not None else None
+    except (TypeError, ValueError):
+        price = None
+
+    state = OnlineState.UNBEKANNT
+    evidence = ""
+    source = ""
+    if states and isinstance(states.get("homeDeliveryAvailable"), bool):
+        state = (
+            OnlineState.BESTELLBAR
+            if states["homeDeliveryAvailable"]
+            else OnlineState.NICHT_BESTELLBAR
+        )
+        source = "pdp-nuxt"
+        evidence = (
+            f"homeDeliveryAvailable={states['homeDeliveryAvailable']}, "
+            f"reserveAndCollectAvailable={states.get('reserveAndCollectAvailable')}"
+        )
+    elif offer.get("availability"):
+        avail = str(offer["availability"]).rsplit("/", 1)[-1]
+        state = (
+            OnlineState.BESTELLBAR
+            if avail in {"InStock", "OnlineOnly", "LimitedAvailability"}
+            else OnlineState.NICHT_BESTELLBAR
+        )
+        source = "pdp-jsonld"
+        evidence = f"schema.org {avail}"
+
+    return OnlineObservation(
+        article=article,
+        state=state,
+        price=price,
+        name=offer.get("name"),
+        url=offer.get("url"),
+        source=source or "pdp",
+        evidence=evidence or "weder Nuxt-Flags noch JSON-LD gefunden",
+    )
+
+
+def reserve_and_collect_available(html: str) -> bool | None:
+    states = _buybox_states(html)
+    if not states:
+        return None
+    val = states.get("reserveAndCollectAvailable")
+    return val if isinstance(val, bool) else None
+
+
+# ------------------------------------------------------------------ Marktbestand
+
+_DIST_RE = re.compile(r"([\d.,]+)\s*(km|m)\b", re.I)
+
+
+def _distance_km(store: dict[str, Any]) -> float | None:
+    for key in ("distanceInKm", "distanceKm"):
+        if isinstance(store.get(key), (int, float)):
+            return float(store[key])
+    for key in ("distanceText", "distance"):
+        val = store.get(key)
+        if isinstance(val, (int, float)):
+            # reine Zahl: über 1000 vermutlich Meter
+            return float(val) / 1000 if val > 1000 else float(val)
+        if isinstance(val, str):
+            m = _DIST_RE.search(val)
+            if m:
+                num = float(m.group(1).replace(".", "").replace(",", "."))
+                return num / 1000 if m.group(2).lower() == "m" else num
+    info = store.get("pickupInfo")
+    if isinstance(info, dict):
+        return _distance_km(info)
+    return None
+
+
+def parse_store_availability(article: str, data: Any) -> StoreObservation:
+    """Antwort der Marktbestands-Abfrage auswerten."""
+    stores_raw = data.get("pickupStores") if isinstance(data, dict) else None
+    if not isinstance(stores_raw, list):
+        return StoreObservation(
+            article=article, ok=False, evidence="keine pickupStores in der Antwort"
+        )
+    stores: list[StoreStock] = []
+    for s in stores_raw:
+        if not isinstance(s, dict):
+            continue
+        qty = s.get("availableQuantity")
+        try:
+            qty = int(qty) if qty is not None else 0
+        except (TypeError, ValueError):
+            qty = 0
+        reservable = s.get("reservable")
+        stores.append(
+            StoreStock(
+                store_id=str(s.get("pickupId", "")).zfill(3),
+                name=str(s.get("pickupName") or s.get("pickupId") or "?"),
+                quantity=qty,
+                distance_km=_distance_km(s),
+                reservable=reservable if isinstance(reservable, bool) else None,
+            )
+        )
+    return StoreObservation(
+        article=article, stores=stores, ok=True, evidence=f"{len(stores)} Märkte"
+    )
+
+
+# ------------------------------------------------------------------- Netzabrufe
+
+
+class ObiClient:
+    """Asynchroner Abruf. Erwartet eine ``aiohttp.ClientSession``."""
+
+    def __init__(self, session: Any, timeout: float = 20.0):
+        self._session = session
+        self._timeout = timeout
+
+    async def _get(self, url: str, **kwargs: Any) -> tuple[int, str]:
+        import aiohttp
+
+        try:
+            async with self._session.get(
+                url,
+                headers={**HEADERS, **kwargs.pop("headers", {})},
+                timeout=aiohttp.ClientTimeout(total=self._timeout),
+                **kwargs,
+            ) as resp:
+                text = await resp.text(errors="replace")
+                return resp.status, text
+        except aiohttp.ClientError as err:
+            raise FetchError(f"Netzwerkfehler: {err}") from err
+        except TimeoutError as err:
+            raise FetchError("Zeitüberschreitung") from err
+
+    async def search(self, query: str) -> tuple[dict[str, OnlineObservation], str]:
+        status, html = await self._get(search_url(query))
+        if status != 200:
+            # OBI antwortet auf erkannte Bots mit 404
+            raise FetchError(f"Suche antwortet mit HTTP {status}", status)
+        return parse_search_tiles(html), html
+
+    async def product_page(self, article: str, url: str | None = None) -> tuple[OnlineObservation, str]:
+        status, html = await self._get(url or product_url(article))
+        return parse_product_page(article, status, html), html
+
+    async def store_stock(self, article: str, postal_code: str) -> tuple[StoreObservation, str]:
+        status, text = await self._get(
+            store_api_url(article),
+            params={"lang": "de-DE", "postalCode": postal_code, "quantity": "1"},
+            headers={"Accept": "application/json"},
+        )
+        if status != 200:
+            raise FetchError(f"Marktbestand antwortet mit HTTP {status}", status)
+        try:
+            data = json.loads(text)
+        except json.JSONDecodeError as err:
+            raise FetchError("Marktbestand: keine gültige JSON-Antwort") from err
+        return parse_store_availability(article, data), text

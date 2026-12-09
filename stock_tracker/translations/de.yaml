@@ -1,0 +1,41 @@
+configuration:
+  notify_service:
+    name: Notify-Dienst
+    description: Name ohne "notify.", z. B. mobile_app_galaxy_s25_ultra
+  postal_code:
+    name: Postleitzahl
+    description: Für den Marktbestand in deiner Nähe. Bleibt nur auf diesem Gerät.
+  radius_km:
+    name: Umkreis (km)
+    description: Nur Märkte in diesem Umkreis zählen.
+  market_stock_enabled:
+    name: Marktbestand prüfen
+    description: Nutzt OBIs Verfügbarkeitsabfrage, die laut robots.txt für Bots gesperrt ist. Abschaltbar.
+  day_start:
+    name: Tag beginnt
+  day_end:
+    name: Tag endet
+  day_interval_seconds:
+    name: Intervall tagsüber (s)
+  night_interval_seconds:
+    name: Intervall nachts (s)
+  market_interval_seconds:
+    name: Intervall Marktbestand (s)
+  confirm_delay_seconds:
+    name: Bestätigungsabfrage nach (s)
+    description: Vor jedem Alarm wird nach dieser Zeit noch einmal geprüft.
+  blind_alert_minutes:
+    name: Warnung "Tracker blind" nach (min)
+  auto_reserve_enabled:
+    name: Automatisch reservieren
+    description: Reserviert bei Marktbestand automatisch im nächsten Markt (nur Produkte mit aktivierter Auto-Reservierung).
+  auto_reserve_dry_run:
+    name: Nur Testlauf
+    description: Läuft bis kurz vor den letzten Klick und hält dort an. Erst ausschalten, wenn der Testlauf geklappt hat.
+  obi_email:
+    name: OBI-Konto E-Mail
+    description: Nur für die Auto-Reservierung. Bleibt nur auf diesem Gerät.
+  obi_password:
+    name: OBI-Konto Passwort
+  log_level:
+    name: Log-Level

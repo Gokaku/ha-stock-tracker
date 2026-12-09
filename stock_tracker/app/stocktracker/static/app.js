@@ -1,0 +1,365 @@
+"use strict";
+(() => {
+  const $ = (s) => document.querySelector(s);
+  const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const eur = (v) => v == null ? "–" : v.toLocaleString("de-DE", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const num = (v, d = 1) => v == null ? "–" : v.toLocaleString("de-DE", { maximumFractionDigits: d });
+  const time = (iso) => {
+    if (!iso) return "–";
+    const d = new Date(iso);
+    const today = new Date().toDateString() === d.toDateString();
+    return today ? d.toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit", second: "2-digit" })
+      : d.toLocaleString("de-DE", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
+  };
+  const ago = (iso) => {
+    if (!iso) return "noch nie";
+    const s = Math.max(0, Math.round((Date.now() - new Date(iso).getTime()) / 1000));
+    if (s < 60) return `vor ${s} s`;
+    if (s < 3600) return `vor ${Math.round(s / 60)} Min.`;
+    return `vor ${Math.round(s / 3600)} Std.`;
+  };
+
+  const ICON = {
+    warn: '<svg viewBox="0 0 24 24"><path d="M1 21h22L12 2 1 21zm12-3h-2v-2h2v2zm0-4h-2v-4h2v4z"/></svg>',
+    info: '<svg viewBox="0 0 24 24"><path d="M11 7h2v2h-2zm0 4h2v6h-2zm1-9a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm0 18a8 8 0 1 1 0-16 8 8 0 0 1 0 16z"/></svg>',
+    chev: '<svg class="chev" viewBox="0 0 24 24"><path d="M8.59 16.59 13.17 12 8.59 7.41 10 6l6 6-6 6z"/></svg>',
+    refresh: '<svg viewBox="0 0 24 24"><path d="M17.65 6.35A7.95 7.95 0 0 0 12 4a8 8 0 1 0 7.75 10h-2.08A6 6 0 1 1 12 6c1.66 0 3.14.69 4.22 1.78L13 11h7V4z"/></svg>',
+  };
+
+  const STATE = {
+    bestellbar: { text: "Online bestellbar", cls: "ok" },
+    nicht_bestellbar: { text: "Online nicht verfügbar", cls: "muted" },
+    seite_offline: { text: "Produktseite offline", cls: "muted" },
+    unbekannt: { text: "Status unbekannt", cls: "warn" },
+  };
+  const RES = {
+    reserved: "Reserviert", dry_run_ok: "Testlauf ok", error: "Fehlgeschlagen", unclear: "Unklar",
+  };
+
+  let data = null;
+  let busy = false;
+
+  async function api(path, opts = {}) {
+    const res = await fetch(path, {
+      method: opts.method || "GET",
+      headers: opts.body ? { "Content-Type": "application/json" } : {},
+      body: opts.body ? JSON.stringify(opts.body) : undefined,
+    });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(json.error || `HTTP ${res.status}`);
+    return json;
+  }
+
+  function toast(msg) {
+    const t = $("#toast");
+    t.textContent = msg;
+    t.hidden = false;
+    clearTimeout(toast._t);
+    toast._t = setTimeout(() => { t.hidden = true; }, 3000);
+  }
+
+  // ------------------------------------------------------------------ Render
+  function statusOf(p) {
+    const st = p.status || {};
+    if (p.blind) return { text: "Tracker blind", cls: "warn" };
+    if (st.online_state === "bestellbar") return STATE.bestellbar;
+    const inStore = (st.stores || []).filter((s) => s.qty > 0);
+    if (st.market_available && inStore.length) {
+      return { text: `Im Markt verfügbar · ${inStore.length} ${inStore.length === 1 ? "Markt" : "Märkte"}`, cls: "ok" };
+    }
+    return STATE[st.online_state] || { text: "Wird geprüft …", cls: "muted" };
+  }
+
+  function renderHints() {
+    const s = data.settings;
+    const hints = [];
+    const blind = data.products.filter((p) => p.blind);
+    if (blind.length) hints.push(["warn", `Tracker blind: ${blind.map((p) => esc(p.name || p.article)).join(", ")} – kein gültiger Status.`]);
+    if (data.online_errors > 0) hints.push(["warn", `Online-Prüfung zuletzt ${data.online_errors}× fehlgeschlagen – Intervall wird automatisch verlängert.`]);
+    if (!data.ha_connected) hints.push(["info", "Keine Verbindung zu Home Assistant – läuft im Entwicklungsmodus."]);
+    else if (!s.notify_service) hints.push(["warn", "Kein Notify-Dienst eingetragen – Alarme landen nur als Meldung in Home Assistant."]);
+    if (s.market_stock_enabled && !s.postal_code_set) hints.push(["warn", "Marktbestand ist an, aber keine Postleitzahl eingetragen."]);
+    if (s.auto_reserve_enabled && s.auto_reserve_dry_run) hints.push(["info", "Auto-Reservierung läuft im Testlauf – hält vor dem letzten Klick an."]);
+    if (s.auto_reserve_enabled && !s.obi_login_set) hints.push(["warn", "Auto-Reservierung an, aber kein OBI-Konto hinterlegt."]);
+    const el = $("#hints");
+    el.hidden = hints.length === 0;
+    el.innerHTML = hints.map(([k, t]) => `<div class="hint ${k}"><span class="ico">${k === "warn" ? ICON.warn : ICON.info}</span><span>${t}</span></div>`).join("");
+  }
+
+  function renderProduct(p) {
+    const st = p.status || {};
+    const s = statusOf(p);
+    const stores = (st.stores || []).slice().sort((a, b) => (b.qty > 0) - (a.qty > 0) || (a.km ?? 999) - (b.km ?? 999));
+    const withStock = stores.filter((x) => x.qty > 0);
+    const w = p.windows || {};
+    const price = st.price;
+    const discount = p.discount_pct ? `Mit Rabatt (${num(p.discount_pct, 1)} %): ${eur(p.effective_price)} €` : "";
+    const target = p.max_price ? `Wunschpreis ${eur(p.max_price)} €` : "";
+    const note = [discount, target].filter(Boolean).join(" · ");
+    const marketsOn = data.settings.market_stock_enabled && data.settings.postal_code_set;
+
+    return `
+    <article class="product" data-id="${p.id}">
+      <div class="identity">
+        <div>
+          <h2>${esc(p.name || "Artikel " + p.article)}</h2>
+          <p class="meta">OBI · ${esc(p.article)}${p.active ? "" : " · pausiert"}</p>
+          <p class="state ${s.cls}"><span class="dot"></span>${esc(s.text)}</p>
+        </div>
+        <button class="info-btn" type="button" data-details="${p.id}" aria-label="Details">${ICON.info}</button>
+      </div>
+
+      <div class="price-row">
+        <span class="value">${eur(price)}</span><span class="unit">€</span>
+        ${note ? `<span class="price-note">${esc(note)}</span>` : ""}
+      </div>
+
+      <button class="main-action" type="button" data-open="${esc(p.url || "")}" ${p.url ? "" : "disabled"}>
+        Bei OBI öffnen
+      </button>
+
+      <div class="grid">
+        <div class="card tile">
+          <span class="label">Märkte mit Bestand</span>
+          <span class="big">${marketsOn ? withStock.length : "–"}<span class="unit">${marketsOn ? `von ${stores.length}` : "aus"}</span></span>
+          <span class="small">${marketsOn ? `im Umkreis ${data.settings.radius_km} km` : "Marktbestand aus"}</span>
+        </div>
+        <div class="card tile">
+          <span class="label">Verfügbar gewesen</span>
+          <span class="big">${w.avg_minutes != null ? num(w.avg_minutes) : "–"}<span class="unit">Min. Ø</span></span>
+          <span class="small">${w.count ? `${w.count}× gemessen, kürzeste ${num(w.min_minutes)} Min.` : "noch nicht beobachtet"}</span>
+        </div>
+        <div class="card tile">
+          <span class="label">Letzte Prüfung</span>
+          <span class="big">${esc(ago(st.last_check))}</span>
+          <span class="small">${st.source ? `Quelle: ${esc(st.source)}` : "&nbsp;"}</span>
+        </div>
+        <div class="card tile">
+          <div class="tile-row">
+            <span class="label">Auto-Reservierung</span>
+            <label class="switch" title="Auto-Reservierung für dieses Produkt">
+              <input type="checkbox" data-autores="${p.id}" ${p.auto_reserve ? "checked" : ""} aria-label="Auto-Reservierung">
+              <span class="track"></span>
+            </label>
+          </div>
+          <span class="small">${p.reserved_at ? `Reserviert ${esc(time(p.reserved_at))}` : (p.auto_reserve ? (data.settings.auto_reserve_enabled ? (data.settings.auto_reserve_dry_run ? "an · Testlauf" : "an · scharf") : "in den Einstellungen aus") : "aus")}</span>
+        </div>
+
+        ${marketsOn ? `
+        <div class="card wide">
+          <p class="list-title"><span>Märkte</span><span>${esc(ago(st.last_market_check))}</span></p>
+          <div class="rows">
+            ${stores.length ? stores.slice(0, 8).map((x) => `
+              <div class="row">
+                <div class="r-main"><div class="r-name">${esc(x.name)}</div><div class="r-sub">${x.km != null ? num(x.km) + " km" : "Entfernung unbekannt"}</div></div>
+                <span class="r-val ${x.qty > 0 ? "" : "muted"}">${x.qty > 0 ? x.qty + " Stück" : "0"}</span>
+              </div>`).join("") : `<p class="empty">Noch keine Marktdaten.</p>`}
+          </div>
+        </div>` : ""}
+
+        <div class="card wide">
+          <p class="list-title"><span>Verlauf</span></p>
+          <div class="rows">
+            ${(p.events || []).slice(0, 5).map((e) => `
+              <div class="row"><div class="r-main"><div class="r-name">${esc(e.title)}</div></div><span class="r-val muted">${esc(time(e.ts))}</span></div>`).join("") || `<p class="empty">Noch keine Ereignisse.</p>`}
+          </div>
+        </div>
+      </div>
+    </article>`;
+  }
+
+  function renderReservations() {
+    const list = data.reservations || [];
+    const el = $("#reservations");
+    if (!list.length) { el.innerHTML = ""; return; }
+    el.innerHTML = `
+      <div class="card wide">
+        <p class="list-title"><span>Reservierungen</span></p>
+        <div class="rows">
+          ${list.map((r) => `
+            <div class="row nav" data-shots="${r.id}">
+              <div class="r-main"><div class="r-name">${esc(RES[r.result] || r.result)}${r.dry_run && r.result !== "dry_run_ok" ? " (Testlauf)" : ""} · ${esc(r.store_name || "")}</div>
+              <div class="r-sub">${esc(time(r.ts))} · ${esc(r.message || "")}</div></div>
+              ${ICON.chev}
+            </div>`).join("")}
+        </div>
+      </div>`;
+  }
+
+  function renderSettings() {
+    const s = data.settings;
+    $("#settings").innerHTML = `
+      <div class="card wide">
+        <p class="list-title"><span>Einstellungen</span><span>in der Add-on-Konfiguration</span></p>
+        <div class="chips">
+          <span class="chip on">Tag ${esc(s.day_start)}–${esc(s.day_end)}: alle ${s.day_interval_seconds} s</span>
+          <span class="chip on">Nachts: alle ${Math.round(s.night_interval_seconds / 60)} Min.</span>
+          <span class="chip ${s.market_stock_enabled ? "on" : ""}">Marktbestand ${s.market_stock_enabled ? `alle ${Math.round(s.market_interval_seconds / 60)} Min. · ${s.radius_km} km` : "aus"}</span>
+          <span class="chip ${s.notify_service ? "on" : ""}">${s.notify_service ? "notify." + esc(s.notify_service) : "kein Notify-Dienst"}</span>
+          <span class="chip ${s.auto_reserve_enabled ? "on" : ""}">Auto-Reservierung ${s.auto_reserve_enabled ? (s.auto_reserve_dry_run ? "Testlauf" : "scharf") : "aus"}</span>
+        </div>
+        <div class="btn-row"><button class="pill" type="button" id="btn-test-push">Test-Push senden</button></div>
+      </div>`;
+  }
+
+  function render() {
+    if (!data) return;
+    const s = data.settings;
+    const n = data.products.length;
+    $("#subline").textContent = `${n} ${n === 1 ? "Produkt" : "Produkte"} · nächste Prüfung ${data.next_online ? time(data.next_online) : "–"}`;
+    renderHints();
+    $("#products").innerHTML = n ? data.products.map(renderProduct).join("")
+      : `<div class="card"><p class="empty">Noch kein Produkt. Füge unten deinen ersten Artikel hinzu.</p></div>`;
+    renderReservations();
+    renderSettings();
+    $("#foot").textContent = `Stock Tracker ${data.version}`;
+  }
+
+  async function load() {
+    try {
+      data = await api("api/state");
+      render();
+    } catch (e) {
+      $("#subline").textContent = "Keine Verbindung zum Add-on";
+    }
+  }
+
+  // ------------------------------------------------------------------ Sheets
+  function openSheet(title, html) {
+    $("#sheet-title").textContent = title;
+    $("#sheet-body").innerHTML = html;
+    $("#sheet").hidden = false;
+  }
+  function closeSheet() { $("#sheet").hidden = true; }
+
+  function addSheet() {
+    openSheet("Produkt hinzufügen", `
+      <p class="error" id="add-err" hidden></p>
+      <div class="field"><label for="f-input">OBI-Link oder Artikelnummer</label>
+        <input id="f-input" inputmode="url" autocomplete="off" placeholder="https://www.obi.de/p/…"></div>
+      <div class="field"><label for="f-query">Suchbegriff</label>
+        <input id="f-query" autocomplete="off" placeholder="z. B. portasplit">
+        <span class="help">Damit findet der Tracker die Produktkachel. Leer lassen = aus dem Link ableiten.</span></div>
+      <div class="field-row">
+        <div class="field"><label for="f-max">Wunschpreis (€)</label><input id="f-max" inputmode="decimal" placeholder="optional"></div>
+        <div class="field"><label for="f-disc">Rabatt (%)</label><input id="f-disc" inputmode="decimal" placeholder="0"></div>
+      </div>
+      <div class="toggle-field"><div><div>Automatisch reservieren</div><div class="help">Nur wenn es auch in den Add-on-Einstellungen an ist.</div></div>
+        <label class="switch"><input type="checkbox" id="f-auto" aria-label="Automatisch reservieren"><span class="track"></span></label></div>
+      <div class="btn-row"><button class="pill primary" type="button" id="f-save">Hinzufügen</button></div>`);
+    $("#f-input").focus();
+  }
+
+  function detailsSheet(id) {
+    const p = data.products.find((x) => x.id === id);
+    if (!p) return;
+    const st = p.status || {};
+    openSheet(p.name || p.article, `
+      <dl class="kv">
+        <dt>Artikel</dt><dd>${esc(p.article)}</dd>
+        <dt>Online</dt><dd>${esc((STATE[st.online_state] || {}).text || "–")} seit ${esc(time(st.online_since))}</dd>
+        <dt>Beleg</dt><dd>${esc(st.evidence || "–")}</dd>
+        <dt>Quelle</dt><dd>${esc(st.source || "–")}</dd>
+        <dt>Letzter Fehler</dt><dd>${esc(st.last_error || "–")}</dd>
+        <dt>Link</dt><dd>${esc(p.url || "–")}</dd>
+      </dl>
+      <p class="error" id="ed-err" hidden></p>
+      <div class="field"><label for="e-query">Suchbegriff</label><input id="e-query" value="${esc(p.search_query || "")}"></div>
+      <div class="field-row">
+        <div class="field"><label for="e-max">Wunschpreis (€)</label><input id="e-max" inputmode="decimal" value="${p.max_price ?? ""}"></div>
+        <div class="field"><label for="e-disc">Rabatt (%)</label><input id="e-disc" inputmode="decimal" value="${p.discount_pct || ""}"></div>
+      </div>
+      <div class="toggle-field"><div>Überwachung aktiv</div>
+        <label class="switch"><input type="checkbox" id="e-active" ${p.active ? "checked" : ""} aria-label="Überwachung aktiv"><span class="track"></span></label></div>
+      <div class="btn-row">
+        <button class="pill primary" type="button" data-save="${p.id}">Speichern</button>
+        <button class="pill" type="button" data-restest="${p.id}">Reservierung testen</button>
+        ${p.reserved_at ? `<button class="pill quiet" type="button" data-unreserve="${p.id}">Reserviert-Markierung löschen</button>` : ""}
+        <button class="pill quiet" type="button" data-delete="${p.id}">Entfernen</button>
+      </div>`);
+  }
+
+  async function shotsSheet(rid) {
+    const r = (data.reservations || []).find((x) => x.id === rid);
+    openSheet(`${RES[r?.result] || "Reservierung"}${r?.dry_run ? " (Testlauf)" : ""}`, `<p class="empty">Lädt …</p>`);
+    try {
+      const { files } = await api(`api/reservations/${rid}/shots`);
+      $("#sheet-body").innerHTML = `<p class="sub" style="margin-bottom:12px">${esc(r?.message || "")}</p>` + (files.length
+        ? `<div class="shots">${files.map((f) => `<figure><img loading="lazy" src="api/reservations/${rid}/shots/${encodeURIComponent(f)}" alt="${esc(f)}"><figcaption>${esc(f.replace(/\.png$/, ""))}</figcaption></figure>`).join("")}</div>`
+        : `<p class="empty">Keine Bildschirmfotos.</p>`);
+    } catch (e) {
+      $("#sheet-body").innerHTML = `<p class="error">${esc(e.message)}</p>`;
+    }
+  }
+
+  // ------------------------------------------------------------------ Events
+  document.addEventListener("click", async (ev) => {
+    const t = ev.target.closest("button, [data-shots], [data-close]");
+    if (!t) { if (ev.target === $("#sheet")) closeSheet(); return; }
+    if (t.matches("[data-close]")) return closeSheet();
+    if (t.id === "btn-add") return addSheet();
+    if (t.id === "btn-refresh") {
+      await api("api/check", { method: "POST" }); toast("Prüfung gestartet"); setTimeout(load, 4000); return;
+    }
+    if (t.id === "btn-test-push") {
+      const r = await api("api/notify-test", { method: "POST" }).catch(() => ({ ok: false }));
+      toast(r.ok ? "Test-Push gesendet" : "Push fehlgeschlagen – Notify-Dienst prüfen"); return;
+    }
+    if (t.dataset.open) { window.open(t.dataset.open, "_blank", "noopener"); return; }
+    if (t.dataset.details) return detailsSheet(Number(t.dataset.details));
+    if (t.dataset.shots) return shotsSheet(Number(t.dataset.shots));
+    if (t.id === "f-save") {
+      if (busy) return; busy = true; t.disabled = true;
+      try {
+        await api("api/products", { method: "POST", body: {
+          input: $("#f-input").value, search_query: $("#f-query").value,
+          max_price: $("#f-max").value, discount_pct: $("#f-disc").value, auto_reserve: $("#f-auto").checked,
+        } });
+        closeSheet(); toast("Hinzugefügt – wird geprüft"); load(); setTimeout(load, 5000);
+      } catch (e) { const el = $("#add-err"); el.textContent = e.message; el.hidden = false; }
+      finally { busy = false; t.disabled = false; }
+      return;
+    }
+    if (t.dataset.save) {
+      try {
+        await api(`api/products/${t.dataset.save}`, { method: "PATCH", body: {
+          search_query: $("#e-query").value, max_price: $("#e-max").value,
+          discount_pct: $("#e-disc").value, active: $("#e-active").checked,
+        } });
+        closeSheet(); toast("Gespeichert"); load();
+      } catch (e) { const el = $("#ed-err"); el.textContent = e.message; el.hidden = false; }
+      return;
+    }
+    if (t.dataset.unreserve) {
+      await api(`api/products/${t.dataset.unreserve}`, { method: "PATCH", body: { reset_reserved: true } });
+      closeSheet(); load(); return;
+    }
+    if (t.dataset.delete) {
+      if (!confirm("Produkt wirklich entfernen?")) return;
+      await api(`api/products/${t.dataset.delete}`, { method: "DELETE" });
+      closeSheet(); toast("Entfernt"); load(); return;
+    }
+    if (t.dataset.restest) {
+      t.disabled = true; t.textContent = "Testlauf läuft …";
+      try {
+        const r = await api(`api/products/${t.dataset.restest}/reserve-test`, { method: "POST" });
+        toast(`${RES[r.result] || r.result}: ${r.message || ""}`);
+        closeSheet(); load();
+      } catch (e) { const el = $("#ed-err"); el.textContent = e.message; el.hidden = false; t.disabled = false; t.textContent = "Reservierung testen"; }
+      return;
+    }
+  });
+
+  document.addEventListener("change", async (ev) => {
+    const el = ev.target;
+    if (el.dataset && el.dataset.autores) {
+      await api(`api/products/${el.dataset.autores}`, { method: "PATCH", body: { auto_reserve: el.checked } });
+      toast(el.checked ? "Auto-Reservierung an" : "Auto-Reservierung aus");
+      load();
+    }
+  });
+  document.addEventListener("keydown", (ev) => { if (ev.key === "Escape") closeSheet(); });
+
+  load();
+  setInterval(() => { if ($("#sheet").hidden) load(); }, 10000);
+})();

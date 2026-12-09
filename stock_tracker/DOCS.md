@@ -1,0 +1,62 @@
+# Stock Tracker
+
+Überwacht, ob ein Artikel bei OBI online bestellbar oder in einem Markt in deiner Nähe vorrätig ist. Meldet sich per lautem Push auf dem Handy und reserviert auf Wunsch automatisch.
+
+## Einrichten
+
+1. Add-on starten und **In Seitenleiste anzeigen** aktivieren.
+2. Unter **Konfiguration** mindestens eintragen:
+   - **Notify-Dienst** ohne `notify.`, z. B. `mobile_app_galaxy_s25_ultra`. Den Namen findest du unter Entwicklerwerkzeuge → Aktionen, wenn du `mobile_app` eintippst.
+   - **Postleitzahl** für den Marktbestand.
+3. In der Seitenleiste **Stock Tracker** öffnen → **Produkt hinzufügen** → OBI-Link einfügen. Als Suchbegriff ein Wort, mit dem die OBI-Suche den Artikel auf der ersten Seite zeigt (für die Midea PortaSplit: `portasplit`).
+4. **Test-Push senden** antippen. Das Handy sollte auch im Lautlos-Modus klingeln.
+
+## So prüft das Add-on
+
+| Was | Quelle | Wie oft (Standard) |
+|---|---|---|
+| Online bestellbar | Produktkachel auf der OBI-Suchseite | tagsüber jede Minute, nachts alle 10 Min. |
+| Ersatz, falls die Kachel fehlt | Produktseite (503/404 = „Produktseite offline“) | wie oben |
+| Marktbestand im Umkreis | OBIs Verfügbarkeitsabfrage mit deiner PLZ | tagsüber alle 2 Min. |
+
+* Vor jedem Alarm wird nach 15 Sekunden **noch einmal geprüft**, damit eine kurz falsch geladene Seite keinen Fehlalarm auslöst.
+* Bei Fehlern (z. B. Sperre durch OBI) wird das Intervall automatisch **verdoppelt**, bis maximal 30 Minuten.
+* Findet das Add-on länger als 60 Minuten keinen gültigen Status, kommt die Warnung **„Tracker blind“**.
+* Bei jeder Änderung wird ein **Beleg** (Seitenkopie) unter `/data/snapshots` gespeichert. Die Oberfläche zeigt, wie viele Minuten ein Artikel jeweils verfügbar war.
+
+Hinweis zum Marktbestand: OBI sperrt diese Abfrage in seiner `robots.txt` für Bots. Sie läuft ohne Login. Wenn du das nicht willst, schalte **Marktbestand prüfen** aus.
+
+## Entitäten in Home Assistant
+
+Pro Produkt (Beispiel Artikel 8620890):
+
+* `sensor.stock_tracker_obi_8620890_online` – `bestellbar`, `nicht_bestellbar`, `seite_offline` oder `unbekannt`, mit Preis als Attribut
+* `binary_sensor.stock_tracker_obi_8620890_verfuegbar` – `on`, sobald online bestellbar oder in einem Markt im Umkreis vorrätig
+* `sensor.stock_tracker_obi_8620890_maerkte` – Anzahl Märkte mit Bestand, Liste als Attribut
+
+Damit kannst du eigene Automationen bauen. Die Entitäten erscheinen nach dem ersten Check und nach jedem Neustart von Home Assistant erneut.
+
+## Automatische Reservierung
+
+Nutzt „Reservieren & Abholen“: kostenlos, bezahlt wird im Markt.
+
+1. In der Konfiguration **Automatisch reservieren** einschalten und **OBI-Konto E-Mail/Passwort** eintragen. Die Daten bleiben nur auf deinem Gerät.
+2. **Nur Testlauf** angeschaltet lassen.
+3. Einen günstigen Artikel hinzufügen, der gerade in einem Markt vorrätig ist, und unter ⓘ → **Reservierung testen** antippen.
+4. Unter **Reservierungen** die Bildschirmfotos ansehen. Wenn der Testlauf bis „letzter Schritt“ gekommen ist, **Nur Testlauf** ausschalten.
+5. Beim gewünschten Produkt den Schalter **Auto-Reservierung** einschalten.
+
+Leitplanken: nur dieser eine Artikel, Menge 1, nur Märkte im Umkreis, maximal eine echte Reservierung pro Produkt, Abbruch bei allem, was nach Bezahlen aussieht, und bei mehr als einem Artikel im Warenkorb. Leere vorher deinen OBI-Warenkorb.
+
+**Wichtig:** Der Reservierungsablauf bei OBI wurde beim Bau nicht live durchgeklickt, sondern gegen einen nachgebauten Test-Shop geprüft. Der erste Testlauf zeigt, ob OBIs Button-Texte passen. Klemmt er, helfen die Bildschirmfotos beim Anpassen. Der Push-Alarm kommt immer zuerst, die Reservierung läuft nur zusätzlich.
+
+Risiko: OBI sperrt Warenkorb und Kasse in der `robots.txt` für Bots. Eine Sperre deines Kontos ist nicht ausgeschlossen.
+
+## Datenschutz
+
+Alle Einstellungen, die Datenbank, Belege, Bildschirmfotos und das Browser-Profil liegen ausschließlich im Datenordner des Add-ons auf deinem Gerät. Das Add-on sendet nichts an Dritte außer den Abrufen bei OBI und den Meldungen an deine Home-Assistant-Instanz.
+
+## Hinweise
+
+* Das Image ist rund 1,5 GB groß (Chromium für die Reservierung). Der erste Build auf einem Raspberry Pi kann 10–20 Minuten dauern.
+* Unterstützt: Raspberry Pi 4/5 (aarch64) und amd64.
