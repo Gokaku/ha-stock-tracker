@@ -64,18 +64,34 @@ QTY_DECREASE = re.compile(r"(produktanzahl reduzieren|menge verringern|anzahl re
 QTY_INPUT = re.compile(r"^(produktanzahl|menge|anzahl)$", re.I)
 CART_PATH = "/buy/cart"  # /cart leitet dorthin um
 CONFIRMATION = re.compile(
-    r"(reservierung.{0,60}(bestätigt|eingegangen|erfolgreich)|vielen dank für deine reservierung)",
+    r"(reservierung.{0,60}(bestätigt|eingegangen|erfolgreich)|vielen dank für deine reservierung"
+    r"|reservierungsnummer)",
     re.I | re.S,
 )
 CONSENT_LABEL = re.compile(r"(agb|geschäftsbedingungen|reservierungsbedingungen|datenschutz)", re.I)
 CONSENT_SKIP = re.compile(r"(newsletter|werbung|marketing|angebote|e-mail-informationen|kundenkonto anlegen|zahlungspflichtig)", re.I)
 # Echt (Dez. 2026): aria-label „Entferne aus Warenkorb <Artikelname>“, data-ui-name="position-delete-button"
 CART_REMOVE = re.compile(r"^\s*(entfernen|löschen|artikel entfernen|aus dem warenkorb entfernen|entferne aus warenkorb\b.*)\s*$", re.I)
-CART_COUNT = re.compile(r"(\d+)\s+Artikel", re.I)
+# Echt: „1 Artikel zur Abholung“ / „2 Artikel zur Lieferung“ (zählt Stück; steht auch in der Zusammenfassung)
+CART_COUNT = re.compile(r"(\d+)\s+Artikel\s+zur\s+(Abholung|Lieferung)", re.I)
+CART_EMPTY = re.compile(r"warenkorb ist (noch )?leer", re.I)
+KEEP_SHOT_RUNS = 40  # ältere Bildschirmfoto-Ordner werden gelöscht (Speicher auf dem Pi)
 # Hinweise der Kasse, wenn ein Pflichtfeld fehlt (z. B. Telefonnummer im Konto nicht hinterlegt)
 CHECKOUT_ERROR = re.compile(
     r"[^\n]*(bitte (gib|wähle|fülle|trage|überprüfe)|pflichtfeld|ist erforderlich|ungültig|fehlt)[^\n]*", re.I)
+CONFIRM_WAIT_MS = 45000  # nach „Jetzt reservieren“ lädt OBI die Bestätigung erst nach einer Weile
 CHECKOUT_WAIT_MS = 30000  # OBIs Kasse zeigt erst Platzhalter; auf dem Pi dauert das Laden länger
+
+
+def cart_count(body: str) -> int | None:
+    """Stück im Warenkorb aus dem Seitentext. „leer“ hat Vorrang (darunter stehen Empfehlungen)."""
+    if CART_EMPTY.search(body):
+        return 0
+    per_channel: dict[str, int] = {}
+    for m in CART_COUNT.finditer(body):  # je Kanal das Maximum (Zahl steht mehrfach auf der Seite)
+        ch = m.group(2).lower()
+        per_channel[ch] = max(per_channel.get(ch, 0), int(m.group(1)))
+    return sum(per_channel.values()) if per_channel else None
 
 
 class LoginRequired(Exception):
@@ -118,11 +134,20 @@ class Reserver:
         """Nur anmelden (nichts in den Warenkorb). Die Anmeldung bleibt im Browserprofil gespeichert."""
         return await self._guarded({"article": "login"}, StoreStock("-", "Anmeldung", 0), True, 1, mode="login")
 
+    def _prune_shots(self) -> None:
+        """Nur die letzten Läufe behalten (Ordnernamen beginnen mit Datum und Uhrzeit)."""
+        import shutil
+
+        runs = sorted(d for d in self.shots_root.iterdir() if d.is_dir())
+        for old in runs[:-KEEP_SHOT_RUNS]:
+            shutil.rmtree(old, ignore_errors=True)
+
     async def _guarded(self, product: dict, store: StoreStock, dry_run: bool, qty: int, mode: str) -> dict:
         async with self._lock:
             ts = datetime.now().strftime("%Y%m%d-%H%M%S")
             shots = self.shots_root / f"{ts}_{product['article']}_{store.store_id}"
             shots.mkdir(parents=True, exist_ok=True)
+            self._prune_shots()
             run = _Run(self, product, store, dry_run, shots, qty)
             try:
                 job = {"login": run.login_check, "cart": run.cart_prepare, "reserve": run.execute}[mode]()
@@ -278,6 +303,22 @@ class _Run:
             waited += 500
         return False
 
+    async def _wait_for_confirmation(self, final: Any) -> bool:
+        """Nach dem Absenden bis zu CONFIRM_WAIT_MS auf OBIs Bestätigung warten."""
+        waited = 0
+        while waited < CONFIRM_WAIT_MS:
+            await self.page.wait_for_timeout(1000)
+            waited += 1000
+            try:
+                still_review = await final.count() and await final.first.is_visible()
+            except Exception:  # noqa: BLE001 – Seite wechselt gerade
+                still_review = False
+            if not still_review and CONFIRMATION.search(await self._visible_texts()):
+                self.step(f"Bestätigung nach {waited / 1000:.0f} s")
+                return True
+        self.step(f"Keine Bestätigung nach {waited / 1000:.0f} s (Seite: {self.page.url[:80]})")
+        return False
+
     async def _click_next(self) -> str | None:
         """Nächsten Kassenschritt anklicken; gibt die Beschriftung zurück (None = keiner gefunden)."""
         for role in ("button", "link"):
@@ -333,13 +374,7 @@ class _Run:
         await self._accept_cookies()
         if shot:
             await self.shot(shot)
-        body = await self._visible_texts()
-        m = CART_COUNT.search(body)
-        if m:
-            return int(m.group(1))
-        if re.search(r"warenkorb ist (noch )?leer", body, re.I):
-            return 0
-        return None
+        return cart_count(await self._visible_texts())
 
     async def _cart_positions(self) -> int:
         """Anzahl Positionen im Warenkorb = sichtbare „Entfernen“-Knöpfe."""
@@ -396,9 +431,8 @@ class _Run:
                 await buttons.first.click()
                 await self.page.wait_for_load_state("domcontentloaded")
                 await self.page.wait_for_timeout(1500)
-            body = await self._visible_texts()
-            m = CART_COUNT.search(body)
-            if m and int(m.group(1)) > 0:
+            left = cart_count(await self._visible_texts())
+            if left:
                 self.step("Hinweis: Artikel konnte nicht aus dem Warenkorb entfernt werden – bitte selbst leeren")
             else:
                 self.step("Warenkorb nach dem Testlauf geleert")
@@ -641,13 +675,19 @@ class _Run:
                     return self.result("dry_run_ok", f"Testlauf bis zum letzten Klick ({qty_text}{self.store.name})")
                 self.step("Letzter Klick: Reservierung absenden")
                 await final.first.click()
-                await self.page.wait_for_load_state("domcontentloaded")
-                await self.page.wait_for_timeout(3000)
                 await self.shot("abgesendet")
-                body = await self._visible_texts()
-                if CONFIRMATION.search(body):
+                # Live: erst „Deine Produkte werden zusammengestellt“, die Bestätigung kommt später
+                if await self._wait_for_confirmation(final):
+                    await self.shot("bestaetigung")
                     return self.result("reserved", f"Reserviert: {qty_text}{self.store.name}")
-                return self.result("unclear", "Abgesendet, aber keine Bestätigung erkannt – bitte im Konto prüfen")
+                await self.shot("keine-bestaetigung")
+                # Gegenprobe: liegt der Artikel noch im Warenkorb, ist nichts reserviert worden
+                left = await self._cart_count(shot="warenkorb-danach")
+                if left:
+                    return self.result("error", f"Nicht reserviert – der Artikel liegt noch im Warenkorb ({left} Stück). "
+                                                "Bitte in der OBI-App selbst reservieren")
+                return self.result("unclear", "Abgesendet, aber keine Bestätigung erkannt – bitte in den "
+                                              "E-Mails oder im OBI-Konto prüfen")
 
             label = await self._click_next()
             if label is None:

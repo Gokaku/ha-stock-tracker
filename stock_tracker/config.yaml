@@ -1,5 +1,5 @@
 name: Stock Tracker
-version: "0.7.3"
+version: "0.7.4"
 slug: stock_tracker
 description: Überwacht Online- und Marktverfügbarkeit (zuerst OBI), meldet per Push und reserviert auf Wunsch automatisch.
 url: https://github.com/Gokaku/ha-stock-tracker

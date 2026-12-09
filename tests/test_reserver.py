@@ -148,6 +148,14 @@ def shop(variant: str) -> web.Application:
 
     async def done(_):
         state["submitted"] = True
+        if variant == "slow-confirm":  # wie live: erst „zusammengestellt“, Bestätigung nach ein paar Sekunden
+            return html('<div id="c"><p>Deine Produkte werden zusammengestellt</p></div><script>setTimeout(()=>{'
+                        'document.getElementById("c").innerHTML="<h1>Vielen Dank für deine Reservierung!</h1>"},6000)'
+                        '</script>')
+        if variant in ("no-confirm", "stuck-submit"):
+            if variant == "no-confirm":
+                state["cart"] = 0
+            return html('<p>Deine Produkte werden zusammengestellt</p>')
         return html("<h1>Vielen Dank für deine Reservierung!</h1><p>So geht’s weiter:</p>")
 
     app = web.Application()
@@ -360,3 +368,51 @@ async def test_cart_prepare_without_delivery(tmp_path):
     res, state = await run(tmp_path, "no-delivery", dry_run=False, settings=Settings(**CREDS), cart=True)
     assert res["result"] == "error" and "nicht möglich" in res["message"]
     assert state["cart"] == 0
+
+
+async def test_waits_for_slow_confirmation(tmp_path):
+    res, state = await run(tmp_path, "slow-confirm", dry_run=False, settings=Settings(**CREDS))
+    assert res["result"] == "reserved", res
+    assert any(s.startswith("Bestätigung nach") for s in res["steps"]), res["steps"]
+
+
+async def test_missing_confirmation_is_unclear(tmp_path, monkeypatch):
+    import stocktracker.reserver as rs
+    monkeypatch.setattr(rs, "CONFIRM_WAIT_MS", 3000)
+    res, state = await run(tmp_path, "no-confirm", dry_run=False, settings=Settings(**CREDS))
+    assert res["result"] == "unclear" and state["submitted"], res
+
+
+async def test_item_left_in_cart_means_not_reserved(tmp_path, monkeypatch):
+    """Live gesehen: nach „Jetzt reservieren“ zu früh raus – Artikel lag noch im Warenkorb."""
+    import stocktracker.reserver as rs
+    monkeypatch.setattr(rs, "CONFIRM_WAIT_MS", 3000)
+    res, state = await run(tmp_path, "stuck-submit", dry_run=False, settings=Settings(**CREDS))
+    assert res["result"] == "error" and "noch im Warenkorb" in res["message"], res
+
+
+# ------------------------------------------------------------------ Warenkorb-Text, Aufräumen
+
+
+def test_cart_count_from_real_texts():
+    from stocktracker.reserver import cart_count
+    # wie im echten Warenkorb: Zahl steht links und in der Zusammenfassung
+    real = "Warenkorb (1)\nAbholung im OBI Markt Siegburg\n1 Artikel zur Abholung\nZusammenfassung\n1 Artikel zur Abholung\n3,49 €"
+    assert cart_count(real) == 1
+    assert cart_count("2 Artikel zur Lieferung\nZusammenfassung\n2 Artikel zur Lieferung") == 2
+    assert cart_count("1 Artikel zur Abholung\n2 Artikel zur Lieferung") == 3      # gemischter Warenkorb
+    # leerer Warenkorb mit Empfehlungen darunter darf nicht als voll gelten
+    assert cart_count("Dein Warenkorb ist leer\nUnsere Empfehlungen für dich\nSet mit 5 Artikel") == 0
+    assert cart_count("Irgendeine Seite mit 3 Artikel") is None
+
+
+def test_old_screenshot_runs_are_pruned(tmp_path):
+    from stocktracker.reserver import KEEP_SHOT_RUNS, Reserver
+    r = Reserver(Settings(), tmp_path)
+    for i in range(KEEP_SHOT_RUNS + 5):
+        d = r.shots_root / f"20261209-{i:06d}_1_045"
+        d.mkdir()
+        (d / "01-x.png").write_bytes(b"x")
+    r._prune_shots()
+    left = sorted(p.name for p in r.shots_root.iterdir())
+    assert len(left) == KEEP_SHOT_RUNS and left[0] == "20261209-000005_1_045"

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.7.4
+
+- **Nach „Jetzt reservieren“ nicht zu früh aufhören.** Erste echte Reservierung mit Konto (Blumenerde): Der Ablauf kam bis „Jetzt reservieren“, OBI zeigte danach „Deine Produkte werden zusammengestellt“. Das Add-on hat den Browser nach 3 Sekunden geschlossen, und der Artikel blieb im Warenkorb, ohne Reservierung. Jetzt wartet es bis zu 45 Sekunden auf die Bestätigung. Als Bestätigung zählt nur eine Seite ohne den „Jetzt reservieren“-Knopf.
+- Ohne Bestätigung prüft das Add-on den Warenkorb. Liegt der Artikel noch drin, meldet es „Nicht reserviert“ statt „Unklar“.
+- Warenkorb-Zählung nur noch über OBIs Angabe „N Artikel zur Abholung/Lieferung“. „Warenkorb ist leer“ hat Vorrang, denn Empfehlungen darunter konnten einen leeren Warenkorb als voll erscheinen lassen.
+- Bildschirmfotos: nur die letzten 40 Läufe bleiben gespeichert (Speicher auf dem Pi)
+
 ## 0.7.3
 
 - **Kasse: warten statt raten.** Nach „Weiter zur Reservierung“ zeigt OBIs Kasse zuerst Platzhalter. Das Add-on wartet jetzt bis zu 30 Sekunden, bis ein bekannter Knopf erscheint, statt fest 2 Sekunden. Gefunden im ersten echten Testlauf mit Konto (Markt Siegburg): Anmeldung, Markt, Kanal und Warenkorb klappten, die Kasse war beim Suchen noch nicht geladen.
