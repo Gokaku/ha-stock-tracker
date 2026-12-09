@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.7.3
+
+- **Kasse: warten statt raten.** Nach „Weiter zur Reservierung“ zeigt OBIs Kasse zuerst Platzhalter. Das Add-on wartet jetzt bis zu 30 Sekunden, bis ein bekannter Knopf erscheint, statt fest 2 Sekunden. Gefunden im ersten echten Testlauf mit Konto (Markt Siegburg): Anmeldung, Markt, Kanal und Warenkorb klappten, die Kasse war beim Suchen noch nicht geladen.
+- **Hängt die Kasse** (gleicher Schritt noch einmal), meldet das Add-on OBIs Hinweis, z. B. eine fehlende Telefonnummer. Live geprüft: Im Schritt „Deine Daten“ ist „Telefon/Mobil“ Pflicht.
+- Zeitlimit pro Lauf 4 statt 3 Minuten (Raspberry Pi)
+
 ## 0.7.2
 
 - **Anmeldung repariert und klarer:** Das Add-on liest OBIs Antwort auf die Anmeldung (`/regi/auth/api/fe/login`) und meldet den Grund, z. B. „E-Mail-Adresse oder Passwort ist falsch“ (HTTP 401) oder „Zu viele Anmeldeversuche“ (429). Es gibt keinen automatischen zweiten Versuch, damit das Konto nicht gesperrt wird. Live mit einem erfundenen Konto geprüft.

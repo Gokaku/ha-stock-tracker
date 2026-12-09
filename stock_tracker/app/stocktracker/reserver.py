@@ -72,6 +72,10 @@ CONSENT_SKIP = re.compile(r"(newsletter|werbung|marketing|angebote|e-mail-inform
 # Echt (Dez. 2026): aria-label „Entferne aus Warenkorb <Artikelname>“, data-ui-name="position-delete-button"
 CART_REMOVE = re.compile(r"^\s*(entfernen|löschen|artikel entfernen|aus dem warenkorb entfernen|entferne aus warenkorb\b.*)\s*$", re.I)
 CART_COUNT = re.compile(r"(\d+)\s+Artikel", re.I)
+# Hinweise der Kasse, wenn ein Pflichtfeld fehlt (z. B. Telefonnummer im Konto nicht hinterlegt)
+CHECKOUT_ERROR = re.compile(
+    r"[^\n]*(bitte (gib|wähle|fülle|trage|überprüfe)|pflichtfeld|ist erforderlich|ungültig|fehlt)[^\n]*", re.I)
+CHECKOUT_WAIT_MS = 30000  # OBIs Kasse zeigt erst Platzhalter; auf dem Pi dauert das Laden länger
 
 
 class LoginRequired(Exception):
@@ -122,10 +126,10 @@ class Reserver:
             run = _Run(self, product, store, dry_run, shots, qty)
             try:
                 job = {"login": run.login_check, "cart": run.cart_prepare, "reserve": run.execute}[mode]()
-                return await asyncio.wait_for(job, timeout=180)
+                return await asyncio.wait_for(job, timeout=240)
             except asyncio.TimeoutError:
                 await run.shot("zeitlimit")
-                return run.result("error", "Zeitlimit (3 Min.) überschritten")
+                return run.result("error", "Zeitlimit (4 Min.) überschritten")
             except LoginFailed as err:
                 _LOG.warning("Anmeldung bei OBI fehlgeschlagen: %s", err)
                 return run.result("error", f"Anmeldung fehlgeschlagen: {err}")
@@ -250,6 +254,41 @@ class _Run:
             raise LoginFailed(await self._login_error_text()
                               or "Passwortfeld noch sichtbar (Captcha oder Bestätigung? Bildschirmfotos ansehen)")
         return True
+
+    async def _wait_for_checkout(self) -> bool:
+        """Warten, bis die Kasse einen bekannten Knopf zeigt (statt fester Pause). False nach Zeitlimit."""
+        wanted = [
+            self.page.get_by_role("button", name=FINAL_RESERVE),
+            self.page.get_by_role("button", name=NEXT_STEP),
+            self.page.get_by_role("link", name=NEXT_STEP),
+            self.page.get_by_role("button", name=FORBIDDEN),
+            self.page.locator('input[type="password"]'),
+        ]
+        waited = 0
+        while waited < CHECKOUT_WAIT_MS:
+            for loc in wanted:
+                try:
+                    if await loc.count() and await loc.first.is_visible():
+                        if waited:
+                            self.step(f"Kasse nach {waited / 1000:.0f} s geladen")
+                        return True
+                except Exception:  # noqa: BLE001 – Seite lädt gerade neu
+                    break
+            await self.page.wait_for_timeout(500)
+            waited += 500
+        return False
+
+    async def _click_next(self) -> str | None:
+        """Nächsten Kassenschritt anklicken; gibt die Beschriftung zurück (None = keiner gefunden)."""
+        for role in ("button", "link"):
+            loc = self.page.get_by_role(role, name=NEXT_STEP)
+            for i in range(await loc.count()):
+                el = loc.nth(i)
+                if await el.is_visible() and await el.is_enabled():
+                    label = re.sub(r"\s+", " ", (await el.inner_text()).strip())[:60] or "Weiter"
+                    await el.click()
+                    return label
+        return None
 
     async def _login_error_text(self) -> str | None:
         m = LOGIN_ERROR.search(await self._visible_texts())
@@ -568,7 +607,10 @@ class _Run:
         qty_text = f"{actual}× " if actual > 1 else ""
 
         # 6. Durch die Reservierung klicken
+        last_label: str | None = None
+        repeats = 0
         for attempt in range(8):
+            await self._wait_for_checkout()
             try:
                 await self._login_if_needed()
             except LoginRequired:
@@ -607,12 +649,25 @@ class _Run:
                     return self.result("reserved", f"Reserviert: {qty_text}{self.store.name}")
                 return self.result("unclear", "Abgesendet, aber keine Bestätigung erkannt – bitte im Konto prüfen")
 
-            if not await self._click_first(NEXT_STEP, roles=("button", "link")):
+            label = await self._click_next()
+            if label is None:
                 await self.shot(f"kein-weiter-{attempt}")
                 if self.dry_run:
                     await self._remove_from_cart()
-                return self.result("error", "Nächster Schritt nicht gefunden")
-            self.step(f"Weiter (Schritt {attempt + 1})")
+                return self.result("error", "Nächster Schritt nicht gefunden (Kasse nach 30 s nicht geladen?)")
+            repeats = repeats + 1 if label == last_label else 0
+            last_label = label
+            if repeats:
+                # Gleicher Knopf noch einmal: kommt die Kasse nicht weiter (Pflichtangabe fehlt?)
+                await self.page.wait_for_timeout(1500)
+                hint = CHECKOUT_ERROR.search(await self._visible_texts())
+                if hint or repeats >= 2:
+                    await self.shot(f"haengt-{attempt}")
+                    if self.dry_run:
+                        await self._remove_from_cart()
+                    why = hint.group(0).strip()[:160] if hint else "Bildschirmfotos ansehen"
+                    return self.result("error", f"Kasse kommt bei „{label}“ nicht weiter: {why}")
+            self.step(f"Weiter: {label} (Schritt {attempt + 1})")
             await self.page.wait_for_load_state("domcontentloaded")
             await self.page.wait_for_timeout(2000)
             await self.shot(f"schritt-{attempt + 1}")

@@ -124,6 +124,14 @@ def shop(variant: str) -> web.Application:
         return html("<h1>Startseite</h1>")
 
     async def pickup(_):
+        if variant == "slow-checkout":  # wie OBI: erst Platzhalter, Knöpfe kommen nach dem Laden
+            return html('<div id="c"><div class="skeleton">…</div></div><script>setTimeout(()=>{'
+                        'document.getElementById("c").innerHTML=\'<h1>Deine Daten</h1>'
+                        '<a href="/checkout/review">Reservierung prüfen</a>\'},5000)</script>')
+        if variant == "missing-phone":  # Pflichtfeld leer: Kasse bleibt stehen und zeigt einen Hinweis
+            return html('<h1>Deine Daten</h1><input aria-label="Telefon/Mobil"><p id="e"></p>'
+                        '<button onclick="document.getElementById(\'e\').textContent='
+                        '\'Bitte gib deine Telefonnummer an.\'">Reservierung prüfen</button>')
         return html('<h1>Abholung</h1><p>Du reservierst im Markt</p><a href="/checkout/review">Reservierung prüfen</a>')
 
     async def review(_):
@@ -311,6 +319,19 @@ async def test_wrong_password_during_reservation_stops_clearly(tmp_path):
     res, state = await run(tmp_path, "login", dry_run=False, settings=bad)
     assert res["result"] == "error" and "Passwort ist falsch" in res["message"], res
     assert not state.get("submitted") and state["login_posts"] == 1
+
+
+async def test_waits_for_slow_checkout(tmp_path):
+    res, state = await run(tmp_path, "slow-checkout", dry_run=True)
+    assert res["result"] == "dry_run_ok", res
+    assert any(s.startswith("Kasse nach") for s in res["steps"]), res["steps"]
+
+
+async def test_stuck_checkout_reports_missing_field(tmp_path):
+    res, state = await run(tmp_path, "missing-phone", dry_run=True)
+    assert res["result"] == "error", res
+    assert "Telefonnummer" in res["message"] and "Reservierung prüfen" in res["message"]
+    assert state["cart"] == 0 and not state.get("submitted")
 
 
 # ------------------------------------------------------------------ Online-Warenkorb
