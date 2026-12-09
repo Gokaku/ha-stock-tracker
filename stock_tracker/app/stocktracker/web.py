@@ -117,7 +117,7 @@ def create_app(tracker: Tracker) -> web.Application:
             "blocked_until": tracker.blocked_until.isoformat() if tracker.is_blocked() else None,
             "block_reason": tracker.block_reason if tracker.is_blocked() else None,
             "market_errors": tracker.market_errors,
-            "coverage": tracker.coverage.summary(),
+            "store_dir": tracker.store_dir.summary(tracker.s.postal_code, tracker.s.radius_km),
             "products": [product_view(p) for p in db.products()],
             "events": db.events(limit=15),
             "reservations": db.reservations(limit=10),

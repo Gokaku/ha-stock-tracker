@@ -78,6 +78,15 @@ def store_api_url(article: str) -> str:
     return f"{BASE_URL}/api/pdp/v1/availability/sp/{article}"
 
 
+def stock_api_url(article: str) -> str:
+    return f"{BASE_URL}/api/pdp/v1/stock/{article}"
+
+
+STORE_LIST_URL = f"{BASE_URL}/api/disc/store/locator/country/de"
+MAX_STORES_PER_STOCK_QUERY = 10  # mehr lehnt OBI mit HTTP 400 ab
+_STORE_NO_RE = re.compile(r"^\d{1,6}$")
+
+
 def article_from_input(text: str) -> str | None:
     """Artikelnummer aus Nummer oder OBI-Link lesen."""
     text = text.strip()
@@ -372,6 +381,43 @@ def parse_store_availability(article: str, data: Any) -> StoreObservation:
 
 # ------------------------------------------------------------------- Sperren
 
+def parse_store_list(data: Any) -> list[dict[str, Any]]:
+    """Marktliste (alle OBI-Märkte in Deutschland) auf die nötigen, geprüften Felder kürzen."""
+    raw = data.get("stores") if isinstance(data, dict) else None
+    out: list[dict[str, Any]] = []
+    for s in raw if isinstance(raw, list) else []:
+        if not isinstance(s, dict):
+            continue
+        number = str(s.get("storeNumber") or "").strip()
+        lat, lon = s.get("lat"), s.get("lon")
+        if (not _STORE_NO_RE.match(number) or not isinstance(lat, (int, float))
+                or not isinstance(lon, (int, float)) or s.get("isActive") is False):
+            continue
+        if not (-90 <= lat <= 90 and -180 <= lon <= 180):
+            continue
+        out.append({
+            "id": number,
+            "name": f"OBI Markt {str(s.get('name') or number)[:80]}",
+            "plz": str(s.get("zip") or "")[:5],
+            "lat": float(lat), "lon": float(lon),
+            "reservable": s.get("hasReserveAndCollect") if isinstance(s.get("hasReserveAndCollect"), bool) else None,
+        })
+    return out
+
+
+def parse_stock(data: Any) -> dict[str, int]:
+    """Antwort der Bestandsabfrage nach Marktnummern: {Marktnummer: Stückzahl}."""
+    out: dict[str, int] = {}
+    for row in data if isinstance(data, list) else []:
+        if not isinstance(row, dict):
+            continue
+        sid = str(row.get("storeId") or "").strip()
+        qty = row.get("availableQuantity")
+        if _STORE_NO_RE.match(sid) and isinstance(qty, (int, float)) and not isinstance(qty, bool):
+            out[sid] = max(0, int(qty))
+    return out
+
+
 BLOCK_STATUS = {401, 403, 429}
 _BLOCK_MARKERS = re.compile(
     r"(captcha|access denied|request unsuccessful|zugriff verweigert|"
@@ -389,6 +435,8 @@ def looks_blocked(status: int, body: str, *, search: bool = False) -> bool:
         return True
     if _OBI_BLOCK_PAGE.search(body[:20000]):
         return True
+    if status == 200 and body.lstrip().startswith(("[", "{")):
+        return False  # echte JSON-Antwort, keine Sperrseite
     if search and status == 404 and len(body.strip()) < 200:
         return True  # erkannte Bots: leere 404 von CloudFront ("Keine Treffer" ist eine volle Seite)
     if status == 200 and _BLOCK_MARKERS.search(body[:20000]) and "data-find-artikelnummer" not in body \
@@ -471,3 +519,38 @@ class ObiClient:
         except json.JSONDecodeError as err:
             raise FetchError("Marktbestand: keine gültige JSON-Antwort") from err
         return parse_store_availability(article, data), text
+
+    async def store_list(self) -> list[dict[str, Any]]:
+        """Alle OBI-Märkte in Deutschland mit Koordinaten (ändert sich selten)."""
+        status, text = await self._get(STORE_LIST_URL, headers={"Accept": "application/json"})
+        if looks_blocked(status, text):
+            raise FetchError(f"Marktliste gesperrt? (HTTP {status})", status, blocked=True)
+        if status != 200:
+            raise FetchError(f"Marktliste antwortet mit HTTP {status}", status)
+        try:
+            stores = parse_store_list(json.loads(text))
+        except json.JSONDecodeError as err:
+            raise FetchError("Marktliste: keine gültige JSON-Antwort") from err
+        if not stores:
+            raise FetchError("Marktliste ist leer")
+        return stores
+
+    async def stock_by_stores(self, article: str, store_ids: list[str]) -> tuple[dict[str, int] | None, str]:
+        """Bestand für bis zu 10 Märkte auf einmal. ``None`` = Artikel offline (HTTP 404/503)."""
+        ids = [i for i in store_ids if _STORE_NO_RE.match(i)][:MAX_STORES_PER_STOCK_QUERY]
+        if not ids:
+            return {}, "[]"
+        status, text = await self._get(
+            stock_api_url(article), params={"storeIds": ",".join(ids)},
+            headers={"Accept": "application/json"},
+        )
+        if looks_blocked(status, text):
+            raise FetchError(f"Marktbestand gesperrt? (HTTP {status})", status, blocked=True)
+        if status in (404, 503):
+            return None, text
+        if status != 200:
+            raise FetchError(f"Marktbestand antwortet mit HTTP {status}", status)
+        try:
+            return parse_stock(json.loads(text)), text
+        except json.JSONDecodeError as err:
+            raise FetchError("Marktbestand: keine gültige JSON-Antwort") from err

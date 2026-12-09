@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.7.0
+
+- **Alle Märkte im Umkreis automatisch:** Nur noch die eigene PLZ eintragen. Das Add-on lädt einmal pro Woche OBIs Marktliste und prüft jeden Markt im Umkreis über OBIs Bestandsabfrage nach Marktnummern (10 Märkte pro Abfrage). Live geprüft: Köln, 100 km = 56 Märkte mit 6 Abfragen.
+- Entfernungen in Luftlinie aus den Marktkoordinaten. Die PLZ-Daten stammen von GeoNames (CC BY 4.0).
+- „Weitere Postleitzahlen“ nur noch als Ersatz, wenn die Marktliste aus ist. Märkte aus weiteren PLZ zählen nicht mehr ungeprüft als „im Umkreis“, sondern bekommen eine geschätzte Entfernung.
+- Eine gültige JSON-Antwort von OBI wird nie als Sperrseite gewertet.
+- Die Marktliste wird erst nach der ersten Prüfung geladen. Klappt das nicht, folgt der nächste Versuch nach 6 Stunden.
+
 ## 0.6.0
 
 - **Online-Warenkorb vorbereiten:** Wird ein Produkt mit Automatik online bestellbar, legt das Add-on es mit „Lieferung nach Hause“ in der Zielmenge in deinen OBI-Warenkorb und schickt einen Push mit Link. Bezahlen machst du selbst. Live auf obi.de geprüft (2 Stück, Halt vor „Jetzt sicher zur Kasse“).

@@ -18,7 +18,8 @@
 |---|---|---|
 | Online bestellbar | Produktkachel auf der OBI-Suchseite | tagsüber jede Minute, nachts alle 10 Min. |
 | Ersatz, falls die Kachel fehlt | Produktseite (503/404 = „Produktseite offline“) | wie oben |
-| Marktbestand im Umkreis | OBIs Verfügbarkeitsabfrage mit deiner PLZ | tagsüber alle 5 Min. |
+| Marktbestand im Umkreis | OBIs Verfügbarkeitsabfrage mit deiner PLZ und Bestand nach Marktnummern (alle Märkte im Umkreis) | tagsüber alle 5 Min. |
+| Marktliste | OBIs Marktverzeichnis | einmal pro Woche |
 
 * Vor jedem Alarm wird nach 15 Sekunden **noch einmal geprüft**, damit eine kurz falsch geladene Seite keinen Fehlalarm auslöst.
 * Bei normalen Fehlern (z. B. Zeitüberschreitung) wird das Intervall automatisch **verdoppelt**, bis maximal 30 Minuten.
@@ -53,11 +54,19 @@ Damit kannst du eigene Automationen bauen. Die Entitäten erscheinen nach dem er
 
 ## Märkte im Umkreis
 
-OBI meldet pro Postleitzahl nur die **12 nächsten Märkte**. In Köln reicht das nur bis rund 25 km, auf dem Land weiter. Für 100 km trägst du unter **Weitere Postleitzahlen** die PLZ von 2–4 Orten ein, die etwa 40–80 km entfernt in verschiedenen Richtungen liegen. Das Add-on fragt alle ab und führt die Märkte zusammen. Märkte aus weiteren PLZ zählen immer und stehen als „x km von PLZ“ in der Liste. Reserviert wird trotzdem im nächstgelegenen Markt mit genug Bestand, zuerst um deine Heim-PLZ.
+Du trägst nur **deine eigene PLZ** und den **Umkreis** ein. Das Add-on kümmert sich um den Rest:
 
-Jede weitere PLZ ist eine zusätzliche Abfrage alle 5 Minuten. Mehr als 3–4 sind nicht nötig.
+1. Einmal pro Woche lädt es OBIs **Marktliste**. Sie enthält alle rund 360 Märkte in Deutschland mit ihrer Lage.
+2. Daraus wählt es alle Märkte, die in Luftlinie im Umkreis deiner PLZ liegen. Um Köln sind das bei 100 km 56 Märkte.
+3. Bei jeder Prüfung fragt es den Bestand **aller dieser Märkte** ab. OBI erlaubt bis zu 10 Märkte pro Abfrage. Dazu kommt die Abfrage für deine PLZ, die für die 12 nächsten Märkte auch Preis und genaue Entfernung liefert.
 
-Reservierte Ware holst du **im Markt** ab, OBI liefert sie nicht nach Hause. Weiter weg zu reservieren lohnt sich nur, wenn du auch hinfahren würdest.
+Live geprüft (Köln, 100 km): **6 Abfragen** für alle 56 Märkte, Dauer rund 10 Sekunden. Höchstens 12 Pakete pro Produkt und Durchlauf, also 120 Märkte, die nächsten zuerst. Ist ein Artikel ganz offline (HTTP 503), bricht die Prüfung nach dem ersten Paket ab.
+
+Reserviert wird im **nächstgelegenen** Markt mit genug Bestand. Für weiter entfernte Märkte kennt das Add-on den Preis nicht und nimmt für Preisgrenzen den Online-Preis.
+
+**Weitere Postleitzahlen** brauchst du nur, wenn du **Alle Märkte im Umkreis** ausschaltest. Dann gilt wieder: pro PLZ nur die 12 nächsten Märkte.
+
+Reservierte Ware holst du **im Markt** ab, OBI liefert sie nicht nach Hause. Stell den Umkreis deshalb so ein, wie weit du wirklich fahren würdest.
 
 ## Mehrere Stück bei gutem Preis
 
@@ -119,7 +128,9 @@ Geprüft im Dezember 2026, live auf obi.de ohne Konto, mit einem günstigen Arti
 
 ## Datenschutz
 
-Alle Einstellungen, die Datenbank, Belege, Bildschirmfotos und das Browser-Profil liegen ausschließlich im Datenordner des Add-ons auf deinem Gerät. Das Add-on sendet nichts an Dritte außer den Abrufen bei OBI und den Meldungen an deine Home-Assistant-Instanz.
+Alle Einstellungen, die Datenbank, Belege, Bildschirmfotos und das Browser-Profil liegen ausschließlich im Datenordner des Add-ons auf deinem Gerät. Das Add-on sendet nichts an Dritte außer den Abrufen bei OBI und den Meldungen an deine Home-Assistant-Instanz. Die Entfernungen berechnet es lokal.
+
+Die Lage der Postleitzahlen stammt von [GeoNames](https://www.geonames.org) (Lizenz [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)) und liegt dem Add-on bei.
 
 ## Hinweise
 

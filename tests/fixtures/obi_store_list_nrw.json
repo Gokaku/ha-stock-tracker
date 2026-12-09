@@ -1,0 +1,714 @@
+{
+"stores": [
+{
+"storeNumber": "003",
+"name": "Olpe",
+"zip": "57462",
+"city": "Olpe",
+"lat": 51.022218,
+"lon": 7.843364,
+"isActive": true,
+"hasReserveAndCollect": true
+},
+{
+"storeNumber": "026",
+"name": "Limburg an der Lahn",
+"zip": "65552",
+"city": "Limburg",
+"lat": 50.380983,
+"lon": 8.096743,
+"isActive": true,
+"hasReserveAndCollect": true
+},
+{
+"storeNumber": "027",
+"name": "Aachen, Roermonder Straße",
+"zip": "52072",
+"city": "Aachen",
+"lat": 50.787585,
+"lon": 6.069128,
+"isActive": true,
+"hasReserveAndCollect": true
+},
+{
+"storeNumber": "030",
+"name": "Erkelenz",
+"zip": "41812",
+"city": "Erkelenz",
+"lat": 51.07534,
+"lon": 6.307728,
+"isActive": true,
+"hasReserveAndCollect": true
+},
+{
+"storeNumber": "036",
+"name": "Kall",
+"zip": "53925",
+"city": "Kall",
+"lat": 50.54208,
+"lon": 6.57489,
+"isActive": true,
+"hasReserveAndCollect": true
+},
+{
+"storeNumber": "054",
+"name": "Simmern",
+"zip": "55469",
+"city": "Simmern",
+"lat": 49.982204,
+"lon": 7.538057,
+"isActive": true,
+"hasReserveAndCollect": true
+},
+{
+"storeNumber": "074",
+"name": "Bergisch Gladb.-Bensberg",
+"zip": "51427",
+"city": "Bergisch Gladbach",
+"lat": 50.95807,
+"lon": 7.145422,
+"isActive": true,
+"hasReserveAndCollect": true
+},
+{
+"storeNumber": "081",
+"name": "Hattingen",
+"zip": "45525",
+"city": "Hattingen",
+"lat": 51.390656,
+"lon": 7.171971,
+"isActive": true,
+"hasReserveAndCollect": true
+},
+{
+"storeNumber": "083",
+"name": "Montabaur",
+"zip": "56410",
+"city": "Montabaur",
+"lat": 50.447288,
+"lon": 7.832976,
+"isActive": true,
+"hasReserveAndCollect": true
+},
+{
+"storeNumber": "092",
+"name": "Weilburg",
+"zip": "35781",
+"city": "Weilburg",
+"lat": 50.480652,
+"lon": 8.289144,
+"isActive": true,
+"hasReserveAndCollect": true
+},
+{
+"storeNumber": "105",
+"name": "Meinerzhagen",
+"zip": "58540",
+"city": "Meinerzhagen",
+"lat": 51.100996,
+"lon": 7.679195,
+"isActive": true,
+"hasReserveAndCollect": true
+},
+{
+"storeNumber": "115",
+"name": "Siegen-Weidenau",
+"zip": "57076",
+"city": "Siegen",
+"lat": 50.89799,
+"lon": 8.02473,
+"isActive": true,
+"hasReserveAndCollect": true
+},
+{
+"storeNumber": "121",
+"name": "Gummersbach",
+"zip": "51645",
+"city": "Gummersbach",
+"lat": 50.98303,
+"lon": 7.518717,
+"isActive": true,
+"hasReserveAndCollect": true
+},
+{
+"storeNumber": "127",
+"name": "Düsseldorf-Lierenfeld",
+"zip": "40231",
+"city": "Düsseldorf Lierenfeld",
+"lat": 51.216126,
+"lon": 6.827648,
+"isActive": true,
+"hasReserveAndCollect": true
+},
+{
+"storeNumber": "141",
+"name": "Köln-Pesch",
+"zip": "50767",
+"city": "Köln",
+"lat": 51.004314,
+"lon": 6.876584,
+"isActive": true,
+"hasReserveAndCollect": true
+},
+{
+"storeNumber": "149",
+"name": "Düsseldorf-Heerdt",
+"zip": "40549",
+"city": "Düsseldorf",
+"lat": 51.229429,
+"lon": 6.703024,
+"isActive": true,
+"hasReserveAndCollect": true
+},
+{
+"storeNumber": "160",
+"name": "Idstein",
+"zip": "65510",
+"city": "Idstein",
+"lat": 50.206313,
+"lon": 8.25652,
+"isActive": true,
+"hasReserveAndCollect": true
+},
+{
+"storeNumber": "169",
+"name": "Eschweiler",
+"zip": "52249",
+"city": "Eschweiler",
+"lat": 50.820624,
+"lon": 6.297132,
+"isActive": true,
+"hasReserveAndCollect": true
+},
+{
+"storeNumber": "172",
+"name": "Köln-Dellbrück",
+"zip": "51067",
+"city": "Köln-Dellbrück",
+"lat": 50.975973,
+"lon": 7.055765,
+"isActive": true,
+"hasReserveAndCollect": true
+},
+{
+"storeNumber": "173",
+"name": "Borken",
+"zip": "46325",
+"city": "Borken",
+"lat": 51.850014,
+"lon": 6.868843,
+"isActive": true,
+"hasReserveAndCollect": true
+},
+{
+"storeNumber": "199",
+"name": "Arnsberg",
+"zip": "59759",
+"city": "Arnsberg",
+"lat": 51.427207,
+"lon": 8.007534,
+"isActive": true,
+"hasReserveAndCollect": true
+},
+{
+"storeNumber": "207",
+"name": "Hamm",
+"zip": "59073",
+"city": "Hamm",
+"lat": 51.70315,
+"lon": 7.81721,
+"isActive": true,
+"hasReserveAndCollect": true
+},
+{
+"storeNumber": "240",
+"name": "Köln-Niehl",
+"zip": "50735",
+"city": "Köln",
+"lat": 50.97308,
+"lon": 6.96042,
+"isActive": true,
+"hasReserveAndCollect": true
+},
+{
+"storeNumber": "252",
+"name": "Köln-Mülheim",
+"zip": "51065",
+"city": "Köln",
+"lat": 50.95082,
+"lon": 7.014352,
+"isActive": true,
+"hasReserveAndCollect": true
+},
+{
+"storeNumber": "262",
+"name": "Euskirchen",
+"zip": "53879",
+"city": "Euskirchen",
+"lat": 50.65209,
+"lon": 6.79232,
+"isActive": true,
+"hasReserveAndCollect": true
+},
+{
+"storeNumber": "291",
+"name": "Kaldenkirchen",
+"zip": "41334",
+"city": "Nettetal-Kaldenkirchen",
+"lat": 51.3282,
+"lon": 6.212722,
+"isActive": true,
+"hasReserveAndCollect": true
+},
+{
+"storeNumber": "292",
+"name": "Kempen",
+"zip": "47906",
+"city": "Kempen",
+"lat": 51.373579,
+"lon": 6.418923,
+"isActive": true,
+"hasReserveAndCollect": true
+},
+{
+"storeNumber": "296",
+"name": "Lindlar",
+"zip": "51789",
+"city": "Lindlar",
+"lat": 51.02857,
+"lon": 7.411941,
+"isActive": true,
+"hasReserveAndCollect": true
+},
+{
+"storeNumber": "299",
+"name": "Königswinter",
+"zip": "53639",
+"city": "Königswinter",
+"lat": 50.70283,
+"lon": 7.17544,
+"isActive": true,
+"hasReserveAndCollect": true
+},
+{
+"storeNumber": "305",
+"name": "Schwelm",
+"zip": "58332",
+"city": "Schwelm",
+"lat": 51.292804,
+"lon": 7.285933,
+"isActive": true,
+"hasReserveAndCollect": true
+},
+{
+"storeNumber": "319",
+"name": "Burscheid",
+"zip": "51399",
+"city": "Burscheid",
+"lat": 51.084454,
+"lon": 7.129527,
+"isActive": true,
+"hasReserveAndCollect": true
+},
+{
+"storeNumber": "376",
+"name": "Lüdenscheid",
+"zip": "58513",
+"city": "Lüdenscheid",
+"lat": 51.238841,
+"lon": 7.676406,
+"isActive": true,
+"hasReserveAndCollect": true
+},
+{
+"storeNumber": "379",
+"name": "Mayen",
+"zip": "56727",
+"city": "Mayen",
+"lat": 50.327964,
+"lon": 7.227304,
+"isActive": true,
+"hasReserveAndCollect": true
+},
+{
+"storeNumber": "380",
+"name": "Wuppertal-Steinbeck",
+"zip": "42103",
+"city": "Wuppertal",
+"lat": 51.249514,
+"lon": 7.13655,
+"isActive": true,
+"hasReserveAndCollect": true
+},
+{
+"storeNumber": "395",
+"name": "Marburg Wehrda",
+"zip": "35041",
+"city": "Marburg",
+"lat": 50.83805,
+"lon": 8.76829,
+"isActive": true,
+"hasReserveAndCollect": true
+},
+{
+"storeNumber": "403",
+"name": "Meschede-Freienohl",
+"zip": "59872",
+"city": "Meschede",
+"lat": 51.364634,
+"lon": 8.174762,
+"isActive": true,
+"hasReserveAndCollect": true
+},
+{
+"storeNumber": "408",
+"name": "Brilon",
+"zip": "59929",
+"city": "Brilon",
+"lat": 51.403956,
+"lon": 8.573675,
+"isActive": true,
+"hasReserveAndCollect": true
+},
+{
+"storeNumber": "410",
+"name": "Rheinbach",
+"zip": "53359",
+"city": "Rheinbach",
+"lat": 50.623999,
+"lon": 6.965812,
+"isActive": true,
+"hasReserveAndCollect": true
+},
+{
+"storeNumber": "411",
+"name": "Düsseldorf-Rath",
+"zip": "40472",
+"city": "Düsseldorf Rath",
+"lat": 51.277644,
+"lon": 6.797471,
+"isActive": true,
+"hasReserveAndCollect": true
+},
+{
+"storeNumber": "412",
+"name": "Velbert",
+"zip": "42551",
+"city": "Velbert",
+"lat": 51.338769,
+"lon": 7.058782,
+"isActive": true,
+"hasReserveAndCollect": true
+},
+{
+"storeNumber": "413",
+"name": "Köln-Marsdorf",
+"zip": "50858",
+"city": "Köln-Marsdorf",
+"lat": 50.919588,
+"lon": 6.855438,
+"isActive": true,
+"hasReserveAndCollect": true
+},
+{
+"storeNumber": "414",
+"name": "Bonn Süd",
+"zip": "53175",
+"city": "Bad Godesberg",
+"lat": 50.69421,
+"lon": 7.139302,
+"isActive": true,
+"hasReserveAndCollect": true
+},
+{
+"storeNumber": "419",
+"name": "Solingen",
+"zip": "42655",
+"city": "Solingen",
+"lat": 51.167539,
+"lon": 7.054462,
+"isActive": true,
+"hasReserveAndCollect": true
+},
+{
+"storeNumber": "427",
+"name": "Remscheid",
+"zip": "42859",
+"city": "Remscheid",
+"lat": 51.175624,
+"lon": 7.211494,
+"isActive": true,
+"hasReserveAndCollect": true
+},
+{
+"storeNumber": "429",
+"name": "Kamp-Lintfort",
+"zip": "47475",
+"city": "Kamp-Lintfort",
+"lat": 51.510039,
+"lon": 6.547987,
+"isActive": true,
+"hasReserveAndCollect": true
+},
+{
+"storeNumber": "439",
+"name": "Oelde",
+"zip": "59302",
+"city": "Oelde",
+"lat": 51.830439,
+"lon": 8.146352,
+"isActive": true,
+"hasReserveAndCollect": true
+},
+{
+"storeNumber": "448",
+"name": "Bergisch-Gladbach",
+"zip": "51465",
+"city": "Bergisch Gladbach",
+"lat": 50.991939,
+"lon": 7.120792,
+"isActive": true,
+"hasReserveAndCollect": true
+},
+{
+"storeNumber": "453",
+"name": "Rösrath",
+"zip": "51503",
+"city": "Rösrath",
+"lat": 50.883285,
+"lon": 7.187595,
+"isActive": true,
+"hasReserveAndCollect": true
+},
+{
+"storeNumber": "454",
+"name": "Biedenkopf-Wallau",
+"zip": "35216",
+"city": "Biedenkopf-Wallau",
+"lat": 50.9226,
+"lon": 8.467084,
+"isActive": true,
+"hasReserveAndCollect": true
+},
+{
+"storeNumber": "455",
+"name": "Neuss",
+"zip": "41464",
+"city": "Neuss",
+"lat": 51.188136,
+"lon": 6.708432,
+"isActive": true,
+"hasReserveAndCollect": true
+},
+{
+"storeNumber": "464",
+"name": "Viersen",
+"zip": "41747",
+"city": "Viersen",
+"lat": 51.244093,
+"lon": 6.408478,
+"isActive": true,
+"hasReserveAndCollect": true
+},
+{
+"storeNumber": "472",
+"name": "Siegburg",
+"zip": "53721",
+"city": "Siegburg",
+"lat": 50.79925,
+"lon": 7.186052,
+"isActive": true,
+"hasReserveAndCollect": true
+},
+{
+"storeNumber": "476",
+"name": "Wermelskirchen",
+"zip": "42929",
+"city": "Wermelskirchen",
+"lat": 51.135124,
+"lon": 7.196546,
+"isActive": true,
+"hasReserveAndCollect": true
+},
+{
+"storeNumber": "480",
+"name": "Bonn-Nord",
+"zip": "53119",
+"city": "Bonn",
+"lat": 50.737704,
+"lon": 7.081802,
+"isActive": true,
+"hasReserveAndCollect": true
+},
+{
+"storeNumber": "481",
+"name": "Düren",
+"zip": "52351",
+"city": "Düren",
+"lat": 50.779196,
+"lon": 6.506786,
+"isActive": true,
+"hasReserveAndCollect": true
+},
+{
+"storeNumber": "504",
+"name": "Leverkusen",
+"zip": "51373",
+"city": "Leverkusen",
+"lat": 51.05277,
+"lon": 7.003572,
+"isActive": true,
+"hasReserveAndCollect": true
+},
+{
+"storeNumber": "506",
+"name": "Gladenbach",
+"zip": "35075",
+"city": "Gladenbach",
+"lat": 50.75772,
+"lon": 8.57977,
+"isActive": true,
+"hasReserveAndCollect": true
+},
+{
+"storeNumber": "508",
+"name": "Haiger",
+"zip": "35708",
+"city": "Haiger",
+"lat": 50.74454,
+"lon": 8.21107,
+"isActive": true,
+"hasReserveAndCollect": true
+},
+{
+"storeNumber": "523",
+"name": "Alfter",
+"zip": "53347",
+"city": "Alfter",
+"lat": 50.716021,
+"lon": 7.028851,
+"isActive": true,
+"hasReserveAndCollect": true
+},
+{
+"storeNumber": "526",
+"name": "Sinzig",
+"zip": "53489",
+"city": "Sinzig",
+"lat": 50.544209,
+"lon": 7.265959,
+"isActive": true,
+"hasReserveAndCollect": true
+},
+{
+"storeNumber": "527",
+"name": "Aachen, Debyestrasse",
+"zip": "52078",
+"city": "Aachen Brand",
+"lat": 50.759154,
+"lon": 6.153309,
+"isActive": true,
+"hasReserveAndCollect": true
+},
+{
+"storeNumber": "539",
+"name": "Köln-Godorf",
+"zip": "50997",
+"city": "Köln-Godorf",
+"lat": 50.859509,
+"lon": 6.973369,
+"isActive": true,
+"hasReserveAndCollect": true
+},
+{
+"storeNumber": "540",
+"name": "Recklinghausen",
+"zip": "45665",
+"city": "Recklinghausen",
+"lat": 51.59569,
+"lon": 7.245237,
+"isActive": true,
+"hasReserveAndCollect": true
+},
+{
+"storeNumber": "541",
+"name": "Emmerich",
+"zip": "46446",
+"city": "Emmerich",
+"lat": 51.84772,
+"lon": 6.27049,
+"isActive": true,
+"hasReserveAndCollect": true
+},
+{
+"storeNumber": "553",
+"name": "Hilden",
+"zip": "40721",
+"city": "Hilden",
+"lat": 51.174387,
+"lon": 6.914348,
+"isActive": true,
+"hasReserveAndCollect": true
+},
+{
+"storeNumber": "558",
+"name": "Giessen, Gottlieb Daimler Strasse",
+"zip": "35398",
+"city": "Giessen",
+"lat": 50.58453,
+"lon": 8.64991,
+"isActive": true,
+"hasReserveAndCollect": true
+},
+{
+"storeNumber": "559",
+"name": "Giessen Süd",
+"zip": "35394",
+"city": "Giessen",
+"lat": 50.56998,
+"lon": 8.69068,
+"isActive": true,
+"hasReserveAndCollect": true
+},
+{
+"storeNumber": "560",
+"name": "Wetzlar",
+"zip": "35576",
+"city": "Wetzlar",
+"lat": 50.56735,
+"lon": 8.48473,
+"isActive": true,
+"hasReserveAndCollect": true
+},
+{
+"storeNumber": "570",
+"name": "Herzogenrath",
+"zip": "52134",
+"city": "Herzogenrath",
+"lat": 50.879668,
+"lon": 6.116628,
+"isActive": true,
+"hasReserveAndCollect": true
+},
+{
+"storeNumber": "589",
+"name": "Kerpen",
+"zip": "50171",
+"city": "Kerpen",
+"lat": 50.876888,
+"lon": 6.692526,
+"isActive": true,
+"hasReserveAndCollect": true
+},
+{
+"storeNumber": "599",
+"name": "Hückelhoven",
+"zip": "41836",
+"city": "Hückelhoven",
+"lat": 51.054996,
+"lon": 6.219917,
+"isActive": true,
+"hasReserveAndCollect": true
+}
+]
+}

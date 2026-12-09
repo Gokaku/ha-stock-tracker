@@ -465,7 +465,7 @@ class _Run:
         # 3. Markt setzen
         self.step(f"Markt setzen: {self.store.name} ({self.store.store_id})")
         change = (
-            f"{self.o.base_url}/api/disc/store/change?storeNumber={self.store.store_id}"
+            f"{self.o.base_url}/api/disc/store/change?storeNumber={quote(str(self.store.store_id), safe='')}"
             f"&redirectUrl={quote(url, safe='')}"
         )
         await self.page.goto(change, wait_until="domcontentloaded")

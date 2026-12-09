@@ -10,11 +10,11 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable
 
-from .adapters.obi import ObiClient
+from .adapters.obi import MAX_STORES_PER_STOCK_QUERY, ObiClient
 from .config import Settings
-from .coverage import Coverage
+from .stores import StoreDirectory
 from .geo import plz_distance
-from .models import FetchError, OnlineObservation, OnlineState, StoreObservation
+from .models import FetchError, OnlineObservation, OnlineState, StoreObservation, StoreStock
 from .notifier import Notifier
 from .storage import Storage, now_iso
 
@@ -25,7 +25,7 @@ MAX_SNAPSHOTS = 300
 ALARM_COOLDOWN = timedelta(minutes=10)   # kein zweiter lauter Alarm für dasselbe Signal
 MIN_ONLINE_GAP = 20.0                     # „Jetzt prüfen“ darf OBI nicht im Sekundentakt abfragen
 MIN_MARKET_GAP = 60.0
-MAX_MARKET_QUERIES = 10  # Obergrenze an PLZ-Abfragen pro Produkt und Durchlauf
+MAX_STOCK_QUERIES = 12   # höchstens 12 × 10 Märkte pro Produkt und Durchlauf (nächste zuerst)
 CART_URL = "https://www.obi.de/buy/cart"
 
 
@@ -114,7 +114,7 @@ class Tracker:
         self._last_alarm: dict[tuple[int, str], datetime] = {}
         self._reserving: set[int] = set()
         self._carting: set[int] = set()
-        self.coverage = Coverage(data_dir / "coverage.json")
+        self.store_dir = StoreDirectory(data_dir / "stores.json")
         self.query_pause = (1.0, 3.0)
         self._last_online_run = 0.0
         self._last_market_run = 0.0
@@ -209,8 +209,8 @@ class Tracker:
                 try:
                     await self.check_markets()
                     self.market_errors = 0
-                    # Erkundung erst nach der Prüfung, damit sie die erste Prüfung nicht verzögert
-                    await self.ensure_coverage()
+                    # Marktliste erst nach der Prüfung laden, damit die erste Prüfung nicht wartet
+                    await self.ensure_store_list()
                 except FetchError as err:
                     if err.blocked:
                         await self.on_blocked(err)
@@ -379,20 +379,51 @@ class Tracker:
 
     # --------------------------------------------------------- Marktbestand
     async def _market_obs(self, article: str) -> tuple[StoreObservation, str]:
-        """Marktbestand für die Heim-PLZ und alle zusätzlichen PLZ, zusammengeführt.
+        """Marktbestand aller Märkte im Umkreis.
 
-        OBI liefert pro PLZ nur die 12 nächsten Märkte (in Köln: bis 25 km). Für einen
-        größeren Umkreis braucht es deshalb weitere PLZ.
+        Die Abfrage für die Heim-PLZ liefert die 12 nächsten Märkte mit Preis und genauer
+        Entfernung. Alle weiteren Märkte im Umkreis (aus der Marktliste) werden in Paketen zu
+        10 Marktnummern abgefragt. Ohne Marktliste: zusätzliche PLZ wie bisher.
         """
-        codes = self.market_codes()
-        home, raw = await self.client.store_stock(article, codes[0])
-        if not home.ok or len(codes) == 1:
+        codes = self.s.postal_codes()
+        home_plz = codes[0]
+        home, raw = await self.client.store_stock(article, home_plz)
+        if not home.ok:
             return home, raw
         merged = {s.store_id: s for s in home.stores}
+        raws: dict[str, str] = {home_plz: raw}
+        nearby = self.nearby_stores()
+        if nearby:
+            rest = [s for s in nearby if s["id"] not in merged]
+            batches = [rest[i:i + MAX_STORES_PER_STOCK_QUERY]
+                       for i in range(0, len(rest), MAX_STORES_PER_STOCK_QUERY)][:MAX_STOCK_QUERIES]
+            for n, batch in enumerate(batches, 1):
+                await asyncio.sleep(random.uniform(*self.query_pause))  # Abrufe nicht bündeln
+                try:
+                    qty, raws[f"maerkte-{n}"] = await self.client.stock_by_stores(article, [s["id"] for s in batch])
+                except FetchError as err:
+                    if err.blocked:
+                        raise
+                    _LOG.warning("Marktbestand Paket %s: %s", n, err)
+                    continue
+                if qty is None:  # Artikel offline – die übrigen Pakete sagen dasselbe
+                    break
+                for s in batch:
+                    merged[s["id"]] = StoreStock(s["id"], s["name"], qty.get(s["id"], 0), s["km"],
+                                                 reservable=s["reservable"], postal_code=s["plz"] or None)
+        else:
+            await self._merge_extra_codes(article, codes, merged, raws)
+        return (
+            StoreObservation(article, list(merged.values()), ok=True,
+                             evidence=f"{len(merged)} Märkte aus {len(raws)} Abfragen"),
+            json.dumps(raws, ensure_ascii=False)[:500_000],
+        )
+
+    async def _merge_extra_codes(self, article: str, codes: list[str], merged: dict, raws: dict) -> None:
+        """Ersatzweg ohne Marktliste: Märkte rund um selbst eingetragene zusätzliche PLZ."""
         home_plz = codes[0]
-        raws = {codes[0]: raw}
         for plz in codes[1:]:
-            await asyncio.sleep(random.uniform(*self.query_pause))  # Abrufe nicht bündeln
+            await asyncio.sleep(random.uniform(*self.query_pause))
             try:
                 obs, raws[plz] = await self.client.store_stock(article, plz)
             except FetchError as err:
@@ -401,44 +432,40 @@ class Tracker:
                 _LOG.warning("Marktbestand für PLZ %s: %s", plz, err)
                 continue
             for s in obs.stores:
-                if s.store_id not in merged:
-                    # Entfernung zu Hause über die PLZ-Koordinaten
-                    km = plz_distance(home_plz, s.postal_code)
-                    if km is None:
-                        km = self.coverage.store_km(s.store_id)
-                    if km is None and s.distance_km is not None:
-                        # obere Schranke (Heim → abgefragte PLZ → Markt): lieber einen Markt zu weit
-                        # schätzen als einen weit entfernten Markt reservieren
-                        via = plz_distance(home_plz, plz)
-                        km = via + s.distance_km if via is not None else None
-                    if km is not None:
-                        s.distance_km = round(km, 1)
-                    else:
-                        s.ref_postal_code, s.ref_km, s.distance_km = plz, s.distance_km, None
-                    merged[s.store_id] = s
-        return (
-            StoreObservation(article, list(merged.values()), ok=True, evidence=f"{len(merged)} Märkte aus {len(raws)} PLZ"),
-            json.dumps(raws, ensure_ascii=False)[:500_000],
-        )
+                if s.store_id in merged:
+                    continue
+                km = plz_distance(home_plz, s.postal_code)
+                if km is None and s.distance_km is not None:
+                    # obere Schranke (Heim → abgefragte PLZ → Markt): lieber zu weit schätzen
+                    # als einen weit entfernten Markt reservieren
+                    via = plz_distance(home_plz, plz)
+                    km = via + s.distance_km if via is not None else None
+                if km is not None:
+                    s.distance_km = round(km, 1)
+                else:
+                    s.ref_postal_code, s.ref_km, s.distance_km = plz, s.distance_km, None
+                merged[s.store_id] = s
 
-    def market_codes(self) -> list[str]:
-        """Abzufragende PLZ: Heim-PLZ, automatisch erkundete und selbst eingetragene."""
-        codes = self.s.postal_codes()
-        if self.s.auto_postal_codes and codes and not self.coverage.needs_build(codes[0], self.s.radius_km):
-            codes = list(dict.fromkeys([codes[0], *self.coverage.query_codes(), *codes[1:]]))
-        return codes[:MAX_MARKET_QUERIES]
+    def nearby_stores(self) -> list[dict]:
+        """Märkte im Umkreis laut Marktliste (leer, wenn ausgeschaltet oder Liste fehlt)."""
+        if not (self.s.auto_stores and self.s.postal_code):
+            return []
+        return self.store_dir.in_radius(self.s.postal_code, self.s.radius_km)
 
-    async def ensure_coverage(self) -> None:
-        """Einmal pro Woche (und bei neuer PLZ/Umkreis) die Märkte im Umkreis erkunden."""
-        home = self.s.postal_code
-        if not (self.s.auto_postal_codes and home) or not self.coverage.needs_build(home, self.s.radius_km):
+    async def ensure_store_list(self) -> None:
+        """Marktliste einmal pro Woche laden (eine einzige Abfrage)."""
+        if not self.s.auto_stores or not self.store_dir.needs_refresh():
             return
-        self.db.add_event(None, "info", "Erkunde Märkte im Umkreis …", None)
-        articles = [p["article"] for p in self.db.products(active_only=True)]
-        await self.coverage.build(self.client, home, self.s.radius_km, articles)
-        info = self.coverage.summary()
-        self.db.add_event(None, "info",
-                          f"Umkreis erkundet: {info['stores_in_radius']} Märkte, {info['queries']} Abfragen", None)
+        try:
+            await self.store_dir.refresh(self.client)
+        except FetchError as err:
+            if err.blocked:
+                raise
+            _LOG.warning("Marktliste nicht geladen: %s", err)
+            self.db.add_event(None, "error", "Marktliste nicht geladen", {"error": str(err)})
+            return
+        n = len(self.nearby_stores())
+        self.db.add_event(None, "info", f"Marktliste geladen: {n} Märkte im Umkreis", None)
 
     async def check_markets(self) -> None:
         products = self.db.products(active_only=True)

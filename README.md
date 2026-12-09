@@ -33,4 +33,4 @@ Das Repo enthält nur Code und anonyme Test-Seiten. Alle persönlichen Angaben (
 
 Inoffizielles Projekt, nicht mit OBI verbunden. Die Abfragen orientieren sich an dem, was die OBI-Webseite selbst lädt; OBI kann das jederzeit ändern. Marktbestand und automatische Reservierung nutzen Bereiche, die OBI in der `robots.txt` für Bots sperrt – beides ist abschaltbar, die automatische Reservierung ist standardmäßig aus und startet im Testlauf.
 
-Lizenz: MIT
+Lizenz: MIT. Mitgelieferte PLZ-Koordinaten: [GeoNames](https://www.geonames.org), CC BY 4.0.

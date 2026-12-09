@@ -212,7 +212,7 @@
           <span class="chip on">Tag ${esc(s.day_start)}–${esc(s.day_end)}: alle ${s.day_interval_seconds} s</span>
           <span class="chip on">Nachts: alle ${Math.round(s.night_interval_seconds / 60)} Min.</span>
           <span class="chip ${s.market_stock_enabled ? "on" : ""}">Marktbestand ${s.market_stock_enabled ? `alle ${Math.round(s.market_interval_seconds / 60)} Min. · ${s.radius_km} km` : "aus"}</span>
-          ${s.market_stock_enabled && s.auto_postal_codes ? `<span class="chip on">${data.coverage.building ? "Erkunde Märkte im Umkreis …" : data.coverage.failed ? "Umkreis: nur Heim-PLZ" : data.coverage.built_at ? `${data.coverage.stores_in_radius} Märkte im Umkreis · ${data.coverage.queries} Abfragen${data.coverage.complete ? "" : " · unvollständig"}` : "Umkreis wird erkundet"}</span>` : ""}
+          ${s.market_stock_enabled && s.auto_stores ? `<span class="chip ${data.store_dir.stores_in_radius ? "on" : ""}">${data.store_dir.loaded_at ? (data.store_dir.home_known ? `${data.store_dir.stores_in_radius} Märkte im Umkreis` : "PLZ unbekannt – nur Heim-PLZ") : "Marktliste wird geladen"}</span>` : ""}
           <span class="chip ${s.proxy_set ? "on" : ""}">${s.proxy_set ? "über Proxy" : "direkt, ohne Proxy"}</span>
           <span class="chip on">Pause bei Sperre: ${s.block_pause_minutes} Min.</span>
           <span class="chip ${s.notify_service ? "on" : ""}">${s.notify_service ? "notify." + esc(s.notify_service) : "kein Notify-Dienst"}</span>

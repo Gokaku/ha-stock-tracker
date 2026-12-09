@@ -8,5 +8,6 @@
 | `obi_pdp_error_503.html` | Echte Antwort der Midea-Produktseite (HTTP 503) |
 | `obi_store_availability_koeln.json` | Echte Antwort der Marktbestands-Abfrage (Blumenerde, PLZ 50667, Dez. 2026) – öffentliche Marktadressen |
 | `obi_access_blocked_404.html` | Echte OBI-Sperrseite („Access blocked“, Fehlercode OBI-WAF-HOSTING) bei Abruf aus einem Rechenzentrum |
+| `obi_store_list_nrw.json` | Echte OBI-Marktliste (`/api/disc/store/locator/country/de`, Dez. 2026), gekürzt auf die 71 Märkte bis 130 km um Köln und auf Nummer, Name, Adresse, Koordinaten und Reservierbarkeit |
 
 Alle Seiten wurden anonym abgerufen und enthalten keine persönlichen Daten.
