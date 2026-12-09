@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#1C1C1E"/>
+      <stop offset="1" stop-color="#0B0B0B"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.5" cy="0.55" r="0.5">
+      <stop offset="0" stop-color="#2F6BFF" stop-opacity="0.35"/>
+      <stop offset="1" stop-color="#2F6BFF" stop-opacity="0"/>
+    </radialGradient>
+    <clipPath id="clip"><rect width="128" height="128" rx="28"/></clipPath>
+  </defs>
+  <g clip-path="url(#clip)">
+    <rect width="128" height="128" fill="url(#bg)"/>
+    <circle cx="64" cy="68" r="56" fill="url(#glow)"/>
+    <circle cx="64" cy="68" r="52" fill="none" stroke="#2F6BFF" stroke-opacity="0.22" stroke-width="2.5"/>
+    <circle cx="64" cy="68" r="39" fill="none" stroke="#2F6BFF" stroke-opacity="0.45" stroke-width="2.5"/>
+    <!-- Paket -->
+    <polygon points="64,42 88,54 64,66 40,54" fill="#7AA2FF"/>
+    <polygon points="40,54 64,66 64,94 40,82" fill="#2F6BFF"/>
+    <polygon points="64,66 88,54 88,82 64,94" fill="#1D4ED8"/>
+    <polygon points="49,49.5 55,46.5 79,58.5 73,61.5" fill="#FFFFFF" fill-opacity="0.92"/>
+    <polygon points="73,61.5 79,58.5 79,73 73,76" fill="#DCE6FF" fill-opacity="0.85"/>
+  </g>
+  <rect x="0.75" y="0.75" width="126.5" height="126.5" rx="27.5" fill="none" stroke="#FFFFFF" stroke-opacity="0.08" stroke-width="1.5"/>
+  <!-- Bestand-Signal -->
+  <circle cx="96" cy="32" r="15" fill="#0B0B0B"/>
+  <circle cx="96" cy="32" r="11.5" fill="#22C55E"/>
+  <path d="M90.5 32.5 l4 4 l7.5 -8" fill="none" stroke="#FFFFFF" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

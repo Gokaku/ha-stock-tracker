@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.7.1
+
+- App-Logo und Icon (Onyx-Stil), auch als Tab-Icon der Oberfläche
+
 ## 0.7.0
 
 - **Alle Märkte im Umkreis automatisch:** Nur noch die eigene PLZ eintragen. Das Add-on lädt einmal pro Woche OBIs Marktliste und prüft jeden Markt im Umkreis über OBIs Bestandsabfrage nach Marktnummern (10 Märkte pro Abfrage). Live geprüft: Köln, 100 km = 56 Märkte mit 6 Abfragen.

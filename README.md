@@ -1,3 +1,5 @@
+<img src="stock_tracker/icon.png" width="96" alt="Stock Tracker">
+
 # Stock Tracker für Home Assistant
 
 Home-Assistant-Add-on, das die Verfügbarkeit von Artikeln überwacht – online und im Markt um die Ecke – und sich sofort per Push meldet. Optional reserviert es automatisch („Reservieren & Abholen“).
