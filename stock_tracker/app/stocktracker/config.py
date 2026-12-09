@@ -12,6 +12,7 @@ class Settings:
     notify_service: str = ""
     postal_code: str = ""
     extra_postal_codes: list = field(default_factory=list)
+    auto_postal_codes: bool = True
     radius_km: int = 100
     market_stock_enabled: bool = True
     day_start: str = "07:00"
@@ -68,6 +69,7 @@ class Settings:
             "notify_service": self.notify_service,
             "postal_code_set": bool(self.postal_code),
             "extra_postal_codes_count": len(self.postal_codes()) - (1 if self.postal_code else 0),
+            "auto_postal_codes": self.auto_postal_codes,
             "radius_km": self.radius_km,
             "market_stock_enabled": self.market_stock_enabled,
             "day_start": self.day_start,

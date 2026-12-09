@@ -5,9 +5,12 @@ configuration:
   postal_code:
     name: Postleitzahl
     description: Für den Marktbestand in deiner Nähe. Bleibt nur auf diesem Gerät.
+  auto_postal_codes:
+    name: Umkreis automatisch abdecken
+    description: OBI meldet pro Postleitzahl nur die 12 nächsten Märkte. Das Add-on erkundet einmal pro Woche alle Märkte im Umkreis und fragt danach nur die wenigen PLZ ab, die zusammen alle liefern.
   extra_postal_codes:
     name: Weitere Postleitzahlen
-    description: OBI meldet pro Postleitzahl nur die 12 nächsten Märkte (in Großstädten nur rund 25 km). Für einen größeren Umkreis PLZ von Orten in 40–80 km Entfernung eintragen, bis zu 6. Jede PLZ ist eine Abfrage mehr.
+    description: Nur nötig, wenn die automatische Abdeckung aus ist oder ein Markt fehlt. Bis zu 6.
   radius_km:
     name: Umkreis (km)
     description: Nur Märkte in diesem Umkreis um die Heim-PLZ zählen. Märkte aus weiteren PLZ zählen immer.

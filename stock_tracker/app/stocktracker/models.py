@@ -37,6 +37,7 @@ class StoreStock:
     # Märkte aus einer zusätzlichen PLZ: Entfernung gilt ab dieser PLZ, nicht ab zu Hause
     ref_postal_code: str | None = None
     ref_km: float | None = None
+    postal_code: str | None = None  # PLZ des Markts (für die Entfernungsberechnung)
 
     @property
     def available(self) -> bool:

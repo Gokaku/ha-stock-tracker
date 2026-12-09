@@ -486,23 +486,41 @@ def test_postal_codes_cleaned():
 async def test_extra_postal_codes_are_merged(env):
     """OBI liefert pro PLZ nur 12 Märkte – weitere PLZ erweitern den Umkreis."""
     tr, db, client, notifier, reserver, pid = env
-    tr.s.extra_postal_codes = ["53111"]
+    tr.s.extra_postal_codes = ["14467", "53111"]
     calls = []
 
     async def store_stock(article, plz):
         calls.append(plz)
         if plz == "12345":
             return StoreObservation(article, [StoreStock("045", "Heim", 0, 3.0), StoreStock("046", "Grenze", 0, 25.0)]), "{}"
-        return StoreObservation(article, [StoreStock("046", "Grenze", 0, 9.0), StoreStock("300", "Bonn", 2, 4.0, price=899.99)]), "{}"
+        if plz == "14467":  # Märkte ohne eigene PLZ: Entfernung höchstens Heim→14467 (26 km) + 4 km
+            return StoreObservation(article, [StoreStock("046", "Grenze", 0, 9.0), StoreStock("300", "Potsdam", 2, 4.0, price=899.99)]), "{}"
+        return StoreObservation(article, [StoreStock("301", "Bonn", 5, 2.0, price=899.99)]), "{}"
 
     client.store_stock = store_stock
     await tr.check_markets()
-    assert calls[:2] == ["12345", "53111"]
+    assert calls[:3] == ["12345", "14467", "53111"]
     stores = {s["id"]: s for s in db.status(pid)["stores"]}
     assert stores["046"]["km"] == 25.0 and stores["046"]["ref_plz"] is None   # Heim-Entfernung bleibt
-    assert stores["300"]["km"] is None and stores["300"]["ref_plz"] == "53111" and stores["300"]["ref_km"] == 4.0
+    assert 29 < stores["300"]["km"] < 31 and stores["300"]["ref_plz"] is None  # obere Schranke
+    assert "301" not in stores   # Bonn liegt ~480 km entfernt: außerhalb des Umkreises
     assert db.status(pid)["market_available"] == 1
-    assert "4 km von 53111" in notifier.pushes[0][1]
+    assert "Potsdam" in notifier.pushes[0][1] and "Bonn" not in notifier.pushes[0][1]
+
+
+async def test_unknown_plz_falls_back_to_reference_distance(env):
+    tr, db, client, notifier, reserver, pid = env
+    tr.s.extra_postal_codes = ["00001"]   # nicht in den GeoNames-Daten
+
+    async def store_stock(article, plz):
+        if plz == "12345":
+            return StoreObservation(article, [StoreStock("045", "Heim", 0, 3.0)]), "{}"
+        return StoreObservation(article, [StoreStock("300", "Fern", 0, 4.0)]), "{}"
+
+    client.store_stock = store_stock
+    await tr.check_markets()
+    stores = {s["id"]: s for s in db.status(pid)["stores"]}
+    assert stores["300"]["km"] is None and stores["300"]["ref_plz"] == "00001" and stores["300"]["ref_km"] == 4.0
 
 
 async def test_extra_postal_code_error_does_not_stop_home(env):

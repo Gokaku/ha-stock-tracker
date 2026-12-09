@@ -18,6 +18,7 @@ options:
   notify_service: ""
   postal_code: ""
   extra_postal_codes: []
+  auto_postal_codes: true
   radius_km: 100
   market_stock_enabled: true
   day_start: "07:00"
@@ -40,6 +41,7 @@ schema:
   postal_code: match(^(\d{5})?$)?
   extra_postal_codes:
     - match(^\d{5}$)
+  auto_postal_codes: bool
   radius_km: int(1,300)
   market_stock_enabled: bool
   day_start: match(^\d{2}:\d{2}$)

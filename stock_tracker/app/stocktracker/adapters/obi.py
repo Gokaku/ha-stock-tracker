@@ -330,6 +330,12 @@ def _distance_km(store: dict[str, Any]) -> float | None:
     return None
 
 
+def _store_plz(store: dict[str, Any]) -> str | None:
+    info = store.get("pickupStoreInfo")
+    plz = str(info.get("postalCode") or "").strip() if isinstance(info, dict) else ""
+    return plz if len(plz) == 5 and plz.isdigit() else None
+
+
 def parse_store_availability(article: str, data: Any) -> StoreObservation:
     """Antwort der Marktbestands-Abfrage auswerten."""
     stores_raw = data.get("pickupStores") if isinstance(data, dict) else None
@@ -356,6 +362,7 @@ def parse_store_availability(article: str, data: Any) -> StoreObservation:
                 distance_km=_distance_km(s),
                 reservable=reservable if isinstance(reservable, bool) else None,
                 price=float(price) if isinstance(price, (int, float)) and price > 0 else None,
+                postal_code=_store_plz(s),
             )
         )
     return StoreObservation(
