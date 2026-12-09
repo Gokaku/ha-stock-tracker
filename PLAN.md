@@ -10,6 +10,7 @@ Universeller Verfügbarkeits-Tracker als Home-Assistant-Add-on. Ein Adapter pro 
 | Online bestellbar (Ersatz) | Produktseite: Nuxt-Payload `buyboxStates.homeDeliveryAvailable`, JSON-LD `availability` | Zusatzquelle |
 | Produktseite offline | Produktseite antwortet mit 503 (so z. B. bei nicht verfügbaren Artikeln beobachtet) | eigener Zustand, kein Fehler |
 | Marktbestand | `/api/pdp/v1/availability/sp/<artikel>?postalCode=…&quantity=1` → `pickupStores[]` mit `pickupId`, `pickupName`, `availableQuantity`, `pickupDistance` (km), Preis, Öffnungszeiten; 503, wenn der Artikel offline ist | in robots.txt für Bots gesperrt, deshalb abschaltbar |
+| Märkte pro Abfrage | höchstens 12 nächste Märkte pro PLZ (Köln: bis 25 km), weitere PLZ nötig | live geprüft |
 | Markt wählen | `/api/disc/store/change?storeNumber=…&redirectUrl=…` (so macht es die Webseite) | für die Reservierung |
 | Reservieren & Abholen | Produktseite → „Reservieren & Abholen“ → In den Warenkorb → `/buy/cart` („N Artikel zur Abholung“ zählt Stück, „Produktanzahl erhöhen“, „Entferne aus Warenkorb …“) → „Weiter zur Reservierung“ → Anmeldefenster („Weiter als Gast“ oder E-Mail/Passwort/„Anmelden“) → „Reservierung prüfen“ → „Jetzt reservieren“ | live bis zur Anmeldung, danach aus OBIs Seitencode |
 | Bot-Erkennung | Anfragen ohne Browser-User-Agent bekommen eine leere 404 | Browser-User-Agent nötig |
@@ -49,6 +50,10 @@ Universeller Verfügbarkeits-Tracker als Home-Assistant-Add-on. Ein Adapter pro 
 - [x] Reservierung live bis zur Anmeldung geprüft, echte Knopftexte
 - [x] Mehrere Stück bis Preisgrenze, Anmeldung testen
 - [x] Zweites Review (Alarm-Cooldown, unbekannt ≠ Wechsel, Fehler-Isolierung, Rate-Limit)
+
+### v0.5.0 (fertig)
+- [x] Weitere PLZ für echten 100-km-Umkreis
+- [x] Echte Test-Reservierung aus der Oberfläche
 
 ### Als Nächstes
 1. **Auf dem Pi verifizieren:** Antwortet OBI vom Heimanschluss genauso? 

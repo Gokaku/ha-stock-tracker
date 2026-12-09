@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.0
+
+- **Weitere Postleitzahlen:** OBI meldet pro PLZ nur die 12 nächsten Märkte (live geprüft: Köln bis 25 km). Mit bis zu 6 weiteren PLZ wird der Umkreis wirklich abgedeckt; die Märkte werden zusammengeführt.
+- **Echt reservieren** (mit Rückfrage) für einen Test mit einem günstigen Artikel und deinem Konto
+- Doku: Online-Bestellung bleibt manuell (Klarna/PayPal-Bestätigung), reservierte Ware wird nicht geliefert
+
 ## 0.4.0
 
 Reservierung live auf obi.de geprüft (Testlauf ohne Konto bis zur Anmeldung), zweites Review.

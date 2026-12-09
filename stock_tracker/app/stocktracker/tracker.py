@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import random
 import re
@@ -332,10 +333,40 @@ class Tracker:
         self.db.add_event(p["id"], "alarm", "Push: online bestellbar", {"price": price})
 
     # --------------------------------------------------------- Marktbestand
+    async def _market_obs(self, article: str) -> tuple[StoreObservation, str]:
+        """Marktbestand für die Heim-PLZ und alle zusätzlichen PLZ, zusammengeführt.
+
+        OBI liefert pro PLZ nur die 12 nächsten Märkte (in Köln: bis 25 km). Für einen
+        größeren Umkreis braucht es deshalb weitere PLZ.
+        """
+        codes = self.s.postal_codes()
+        home, raw = await self.client.store_stock(article, codes[0])
+        if not home.ok or len(codes) == 1:
+            return home, raw
+        merged = {s.store_id: s for s in home.stores}
+        raws = {codes[0]: raw}
+        for plz in codes[1:]:
+            await asyncio.sleep(random.uniform(1.0, 3.0))  # Abrufe nicht bündeln
+            try:
+                obs, raws[plz] = await self.client.store_stock(article, plz)
+            except FetchError as err:
+                if err.blocked:
+                    raise
+                _LOG.warning("Marktbestand für PLZ %s: %s", plz, err)
+                continue
+            for s in obs.stores:
+                if s.store_id not in merged:
+                    s.ref_postal_code, s.ref_km, s.distance_km = plz, s.distance_km, None
+                    merged[s.store_id] = s
+        return (
+            StoreObservation(article, list(merged.values()), ok=True, evidence=f"{len(merged)} Märkte aus {len(raws)} PLZ"),
+            json.dumps(raws, ensure_ascii=False)[:500_000],
+        )
+
     async def check_markets(self) -> None:
         products = self.db.products(active_only=True)
         for p in products:
-            obs, raw = await self.client.store_stock(p["article"], self.s.postal_code)
+            obs, raw = await self._market_obs(p["article"])
             if not obs.ok:
                 self.db.save_status(p["id"], last_market_check=now_iso(), last_error=obs.evidence)
                 continue
@@ -343,7 +374,7 @@ class Tracker:
             available = obs.available_within(self.s.radius_km)
             if available and not prev.get("market_available"):
                 await asyncio.sleep(self.s.confirm_delay_seconds)
-                obs, raw = await self.client.store_stock(p["article"], self.s.postal_code)
+                obs, raw = await self._market_obs(p["article"])
                 available = obs.available_within(self.s.radius_km) if obs.ok else []
             await self._apply_market(p, prev, obs, available, raw)
             await asyncio.sleep(random.uniform(1.0, 3.0))  # Abrufe nicht bündeln
@@ -355,7 +386,8 @@ class Tracker:
         now_avail = bool(available)
         changed = bool(prev.get("market_available")) != now_avail
         stores = [
-            {"id": s.store_id, "name": s.name, "qty": s.quantity, "km": s.distance_km, "price": s.price}
+            {"id": s.store_id, "name": s.name, "qty": s.quantity, "km": s.distance_km, "price": s.price,
+             "ref_plz": s.ref_postal_code, "ref_km": s.ref_km}
             for s in obs.within(self.s.radius_km)
         ]
         updates: dict[str, Any] = {
@@ -389,7 +421,8 @@ class Tracker:
             return
         qty = wanted_quantity(p, price)
         best, qty_here = pick_store(available, qty)
-        dist = f" ({best.distance_km:.0f} km)" if best.distance_km is not None else ""
+        dist = (f" ({best.distance_km:.0f} km)" if best.distance_km is not None
+                else f" ({best.ref_km:.0f} km von {best.ref_postal_code})" if best.ref_km is not None else "")
         more = f" und {len(available) - 1} weitere" if len(available) > 1 else ""
         will_reserve = (
             self.s.auto_reserve_enabled and p.get("auto_reserve") and self.reserver is not None

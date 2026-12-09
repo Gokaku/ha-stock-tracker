@@ -126,3 +126,20 @@ async def test_bulk_fields(client):
 async def test_login_test_without_reserver(client):
     r = await client.post("/api/login-test", json={})
     assert r.status == 200 and (await r.json())["result"] == "error"
+
+
+async def test_real_reservation_needs_login(tmp_path):
+    tr = Tracker(Settings(postal_code="12345"), Storage(tmp_path / "r.db"), FakeClient(), FakeNotifier(), tmp_path)
+    pid = tr.db.add_product(article="1")
+    tr.db.save_status(pid, stores=[{"id": "045", "name": "Süd", "qty": 2, "km": 3}])
+    c = TestClient(TestServer(create_app(tr)))
+    await c.start_server()
+    try:
+        r = await c.post(f"/api/products/{pid}/reserve-test", json={"real": True})
+        assert r.status == 400 and "OBI-Konto" in (await r.json())["error"]
+        tr.s.obi_email, tr.s.obi_password = "a@example.org", "x"
+        tr.db.save_status(pid, stores=[{"id": "045", "name": "Süd", "qty": 0, "km": 3}])
+        r = await c.post(f"/api/products/{pid}/reserve-test", json={"real": True})
+        assert r.status == 400 and "Bestand" in (await r.json())["error"]
+    finally:
+        await c.close()

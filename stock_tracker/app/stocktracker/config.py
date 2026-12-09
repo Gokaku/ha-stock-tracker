@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, field, fields
 from datetime import time
 from pathlib import Path
 
@@ -11,6 +11,7 @@ from pathlib import Path
 class Settings:
     notify_service: str = ""
     postal_code: str = ""
+    extra_postal_codes: list = field(default_factory=list)
     radius_km: int = 100
     market_stock_enabled: bool = True
     day_start: str = "07:00"
@@ -37,6 +38,18 @@ class Settings:
         clean = {k: v for k, v in data.items() if k in known and v is not None}
         return cls(**clean)
 
+    def obi_login_set(self) -> bool:
+        return bool(self.obi_email and self.obi_password)
+
+    def postal_codes(self) -> list[str]:
+        """Heim-PLZ zuerst, dann zusätzliche (gültig, ohne Doppelte, höchstens 6)."""
+        out: list[str] = []
+        for plz in [self.postal_code, *(self.extra_postal_codes or [])]:
+            plz = str(plz).strip()
+            if len(plz) == 5 and plz.isdigit() and plz not in out:
+                out.append(plz)
+        return out[:7]
+
     @staticmethod
     def _parse_time(value: str) -> time:
         h, m = value.split(":")
@@ -53,6 +66,7 @@ class Settings:
         return {
             "notify_service": self.notify_service,
             "postal_code_set": bool(self.postal_code),
+            "extra_postal_codes_count": len(self.postal_codes()) - (1 if self.postal_code else 0),
             "radius_km": self.radius_km,
             "market_stock_enabled": self.market_stock_enabled,
             "day_start": self.day_start,

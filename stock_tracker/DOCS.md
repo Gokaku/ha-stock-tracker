@@ -8,6 +8,7 @@
 2. Unter **Konfiguration** mindestens eintragen:
    - **Notify-Dienst** ohne `notify.`, z. B. `mobile_app_galaxy_s25_ultra`. Den Namen findest du unter Entwicklerwerkzeuge → Aktionen, wenn du `mobile_app` eintippst.
    - **Postleitzahl** für den Marktbestand.
+   - **Weitere Postleitzahlen**, wenn du mehr als die nächsten Märkte willst (siehe unten).
 3. In der Seitenleiste **Stock Tracker** öffnen → **Produkt hinzufügen** → OBI-Link einfügen. Als Suchbegriff ein Wort, mit dem die OBI-Suche den Artikel auf der ersten Seite zeigt (für die Midea PortaSplit: `portasplit`).
 4. **Test-Push senden** antippen. Das Handy sollte auch im Lautlos-Modus klingeln.
 
@@ -50,6 +51,14 @@ Pro Produkt (Beispiel Artikel 8620890):
 
 Damit kannst du eigene Automationen bauen. Die Entitäten erscheinen nach dem ersten Check und nach jedem Neustart von Home Assistant erneut.
 
+## Märkte im Umkreis
+
+OBI meldet pro Postleitzahl nur die **12 nächsten Märkte**. In Köln reicht das nur bis rund 25 km, auf dem Land weiter. Für 100 km trägst du unter **Weitere Postleitzahlen** die PLZ von 2–4 Orten ein, die etwa 40–80 km entfernt in verschiedenen Richtungen liegen. Das Add-on fragt alle ab und führt die Märkte zusammen. Märkte aus weiteren PLZ zählen immer und stehen als „x km von PLZ“ in der Liste. Reserviert wird trotzdem im nächstgelegenen Markt mit genug Bestand, zuerst um deine Heim-PLZ.
+
+Jede weitere PLZ ist eine zusätzliche Abfrage alle 5 Minuten. Mehr als 3–4 sind nicht nötig.
+
+Reservierte Ware holst du **im Markt** ab, OBI liefert sie nicht nach Hause. Weiter weg zu reservieren lohnt sich nur, wenn du auch hinfahren würdest.
+
 ## Mehrere Stück bei gutem Preis
 
 Pro Produkt kannst du unter ⓘ **Mehr Stück bis Preis** und **Stückzahl** eintragen, z. B. 900 € und 2. Liegt der OBI-Preis (ohne Rabatt) bei 900 € oder darunter, reserviert das Add-on 2 Stück, sonst 1. Ist der Preis unbekannt, bleibt es vorsichtig bei 1. Der Alarm nennt die Zielmenge.
@@ -64,7 +73,7 @@ Nutzt „Reservieren & Abholen“: kostenlos, bezahlt wird im Markt. OBI hält d
 2. In der Oberfläche unter Einstellungen auf **Anmeldung testen** tippen. Das Add-on meldet sich an, ohne etwas in den Warenkorb zu legen, und bleibt angemeldet. Im Ernstfall muss es sich dann nicht erst anmelden.
 3. **Nur Testlauf** angeschaltet lassen. Einen günstigen Artikel hinzufügen, der gerade in einem Markt vorrätig ist, und unter ⓘ → **Reservierung testen** antippen.
 4. Unter **Reservierungen** die Bildschirmfotos ansehen. Ist der Testlauf bis „letzter Schritt“ gekommen, **Nur Testlauf** ausschalten.
-5. Wer ganz sicher gehen will: einmal einen Artikel für 1–2 € echt reservieren lassen. Holst du ihn nicht ab, verfällt die Reservierung nach 3 Werktagen.
+5. **Echter Test:** einen günstigen Artikel hinzufügen, z. B. eine kleine Pflanze, die im Markt vorrätig ist, und unter ⓘ **Echt reservieren** antippen. Das Add-on reserviert mit deinem Konto im nächsten Markt mit Bestand. Danach in der OBI-App oder im OBI-Konto unter deinen Bestellungen stornieren, oder einfach nicht abholen: Nach 3 Werktagen verfällt die Reservierung. Das Add-on storniert nicht selbst. Den Test-Artikel danach in der Liste entfernen.
 6. Beim gewünschten Produkt den Schalter **Auto-Reservierung** einschalten.
 
 Leitplanken:
@@ -89,6 +98,15 @@ Leitplanken:
 Der letzte Teil lässt sich nur mit deinem Konto prüfen. Dafür sind „Anmeldung testen“ und der Testlauf da. Der Push-Alarm kommt immer zuerst, die Reservierung läuft nur zusätzlich. Scheitert sie, bekommst du sofort einen zweiten Push mit Link zum selbst Reservieren.
 
 Risiko: OBI sperrt Warenkorb und Kasse in der `robots.txt` für Bots. Eine Sperre deines Kontos ist nicht ausgeschlossen.
+
+## Online bestellen
+
+Das Add-on bestellt **nicht** automatisch online. Bei Online-Bestellstatus kommt der laute Alarm mit Link und Zielmenge, bestellen musst du selbst. Gründe:
+
+* Bezahlt wird über Klarna (Rechnung, Sofort, Raten), Kreditkarte oder PayPal. Klarna und PayPal fragen in eigenen Fenstern oft eine Bestätigung per SMS-Code oder App ab. Das lässt sich nicht verlässlich automatisieren.
+* Ein Fehlklick ist hier ein echter, kostenpflichtiger Kauf, keine kostenlose Reservierung.
+
+Am schnellsten geht es, wenn in deinem OBI-Konto Adresse und Zahlart schon gespeichert sind und du in der OBI-App angemeldet bist.
 
 ## Datenschutz
 

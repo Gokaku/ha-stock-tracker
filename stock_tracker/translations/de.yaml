@@ -5,9 +5,12 @@ configuration:
   postal_code:
     name: Postleitzahl
     description: Für den Marktbestand in deiner Nähe. Bleibt nur auf diesem Gerät.
+  extra_postal_codes:
+    name: Weitere Postleitzahlen
+    description: OBI meldet pro Postleitzahl nur die 12 nächsten Märkte (in Großstädten nur rund 25 km). Für einen größeren Umkreis PLZ von Orten in 40–80 km Entfernung eintragen, bis zu 6. Jede PLZ ist eine Abfrage mehr.
   radius_km:
     name: Umkreis (km)
-    description: Nur Märkte in diesem Umkreis zählen.
+    description: Nur Märkte in diesem Umkreis um die Heim-PLZ zählen. Märkte aus weiteren PLZ zählen immer.
   market_stock_enabled:
     name: Marktbestand prüfen
     description: Nutzt OBIs Verfügbarkeitsabfrage, die laut robots.txt für Bots gesperrt ist. Abschaltbar.

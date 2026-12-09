@@ -468,3 +468,48 @@ async def test_real_search_cool_variant_orderable_no_alarm(env):
     await tr.check_online()
     assert notifier.pushes == []
     assert db.status(pid)["online_state"] == "nicht_bestellbar"
+
+
+# ------------------------------------------------------------------ v0.5
+
+
+def test_postal_codes_cleaned():
+    s = Settings(postal_code="50667", extra_postal_codes=["53111", "50667", "abc", " 42103 ", "1234"])
+    assert s.postal_codes() == ["50667", "53111", "42103"]
+    assert Settings().postal_codes() == []
+
+
+async def test_extra_postal_codes_are_merged(env):
+    """OBI liefert pro PLZ nur 12 Märkte – weitere PLZ erweitern den Umkreis."""
+    tr, db, client, notifier, reserver, pid = env
+    tr.s.extra_postal_codes = ["53111"]
+    calls = []
+
+    async def store_stock(article, plz):
+        calls.append(plz)
+        if plz == "12345":
+            return StoreObservation(article, [StoreStock("045", "Heim", 0, 3.0), StoreStock("046", "Grenze", 0, 25.0)]), "{}"
+        return StoreObservation(article, [StoreStock("046", "Grenze", 0, 9.0), StoreStock("300", "Bonn", 2, 4.0, price=899.99)]), "{}"
+
+    client.store_stock = store_stock
+    await tr.check_markets()
+    assert calls[:2] == ["12345", "53111"]
+    stores = {s["id"]: s for s in db.status(pid)["stores"]}
+    assert stores["046"]["km"] == 25.0 and stores["046"]["ref_plz"] is None   # Heim-Entfernung bleibt
+    assert stores["300"]["km"] is None and stores["300"]["ref_plz"] == "53111" and stores["300"]["ref_km"] == 4.0
+    assert db.status(pid)["market_available"] == 1
+    assert "4 km von 53111" in notifier.pushes[0][1]
+
+
+async def test_extra_postal_code_error_does_not_stop_home(env):
+    tr, db, client, notifier, reserver, pid = env
+    tr.s.extra_postal_codes = ["53111"]
+
+    async def store_stock(article, plz):
+        if plz == "53111":
+            raise FetchError("Marktbestand antwortet mit HTTP 500", 500)
+        return StoreObservation(article, [StoreStock("045", "Heim", 1, 3.0)]), "{}"
+
+    client.store_stock = store_stock
+    await tr.check_markets()
+    assert db.status(pid)["market_available"] == 1

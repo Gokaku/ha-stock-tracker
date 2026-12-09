@@ -130,7 +130,7 @@
         <div class="card tile">
           <span class="label">Märkte mit Bestand</span>
           <span class="big">${marketsOn ? withStock.length : "–"}<span class="unit">${marketsOn ? `von ${stores.length}` : "aus"}</span></span>
-          <span class="small">${marketsOn ? `im Umkreis ${data.settings.radius_km} km` : "Marktbestand aus"}</span>
+          <span class="small">${marketsOn ? `im Umkreis ${data.settings.radius_km} km${data.settings.extra_postal_codes_count ? ` + ${data.settings.extra_postal_codes_count} PLZ` : ""}` : "Marktbestand aus"}</span>
         </div>
         <div class="card tile">
           <span class="label">Verfügbar gewesen</span>
@@ -159,7 +159,7 @@
           <div class="rows">
             ${stores.length ? stores.slice(0, 8).map((x) => `
               <div class="row">
-                <div class="r-main"><div class="r-name">${esc(x.name)}</div><div class="r-sub">${x.km != null ? num(x.km) + " km" : "Entfernung unbekannt"}</div></div>
+                <div class="r-main"><div class="r-name">${esc(x.name)}</div><div class="r-sub">${x.km != null ? num(x.km) + " km" : x.ref_km != null ? `${num(x.ref_km)} km von ${esc(x.ref_plz)}` : "Entfernung unbekannt"}</div></div>
                 <span class="r-val ${x.qty > 0 ? "" : "muted"}">${x.qty > 0 ? x.qty + " Stück" : "0"}</span>
               </div>`).join("") : `<p class="empty">Noch keine Marktdaten.</p>`}
           </div>
@@ -297,6 +297,7 @@
       <div class="btn-row">
         <button class="pill primary" type="button" data-save="${p.id}">Speichern</button>
         <button class="pill" type="button" data-restest="${p.id}">Reservierung testen</button>
+        ${data.settings.obi_login_set ? `<button class="pill quiet" type="button" data-resreal="${p.id}">Echt reservieren</button>` : ""}
         ${p.reserved_at ? `<button class="pill quiet" type="button" data-unreserve="${p.id}">Reserviert-Markierung löschen</button>` : ""}
         <button class="pill quiet" type="button" data-delete="${p.id}">Entfernen</button>
       </div>`);
@@ -373,6 +374,16 @@
       if (!confirm("Produkt wirklich entfernen?")) return;
       try { await api(`api/products/${t.dataset.delete}`, { method: "DELETE" }); closeSheet(); toast("Entfernt"); load(); }
       catch (e) { toast(e.message); }
+      return;
+    }
+    if (t.dataset.resreal) {
+      if (!confirm("Wirklich ECHT reservieren? Im nächsten Markt mit Bestand, mit deinem OBI-Konto. Stornieren musst du danach selbst (oder nicht abholen – verfällt nach 3 Werktagen).")) return;
+      t.disabled = true; t.textContent = "Reserviert …";
+      try {
+        const r = await api(`api/products/${t.dataset.resreal}/reserve-test`, { method: "POST", body: { real: true } });
+        toast(`${RES[r.result] || r.result}: ${r.message || ""}`);
+        closeSheet(); load();
+      } catch (e) { const el = $("#ed-err"); el.textContent = e.message; el.hidden = false; t.disabled = false; t.textContent = "Echt reservieren"; }
       return;
     }
     if (t.dataset.restest) {

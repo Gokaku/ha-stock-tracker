@@ -189,6 +189,8 @@ def create_app(tracker: Tracker) -> web.Application:
 
     async def reserve_test(request: web.Request) -> web.Response:
         pid = int(request.match_info["pid"])
+        body = await _json(request)
+        real = body.get("real") is True
         p = db.product(pid)
         if not p:
             raise web.HTTPNotFound()
@@ -204,7 +206,11 @@ def create_app(tracker: Tracker) -> web.Application:
         store = StoreStock(store_id=s["id"], name=s["name"], quantity=s.get("qty") or 0,
                            distance_km=s.get("km"), price=s.get("price"))
         price = s.get("price") or db.status(pid).get("price")
-        result = await tracker.reserve(p, [store], dry_run=True, quantity=wanted_quantity(p, price))
+        if real and not tracker.s.obi_login_set():
+            return web.json_response({"error": "Für eine echte Reservierung erst das OBI-Konto eintragen"}, status=400)
+        if real and with_stock == []:
+            return web.json_response({"error": "Kein Markt mit Bestand im Umkreis"}, status=400)
+        result = await tracker.reserve(p, [store], dry_run=not real, quantity=wanted_quantity(p, price))
         return web.json_response(result)
 
     async def login_test(_: web.Request) -> web.Response:
