@@ -78,23 +78,50 @@ def shop(variant: str) -> web.Application:
         state["cart"] = 0
         raise web.HTTPFound("/buy/cart")
 
-    login_form = ('<h2>Anmelden</h2><form method="post" action="/login">'
+    # Wie obi.de: Formular schickt per Skript an /regi/auth/api/fe/login, 401 bei falschen Daten
+    login_js = (
+        "document.getElementById('lf').addEventListener('submit',async e=>{e.preventDefault();"
+        "const f=new FormData(e.target);"
+        "const r=await fetch('/regi/auth/api/fe/login',{method:'POST',headers:{'content-type':'application/json'},"
+        "body:JSON.stringify({email:f.get('email'),password:f.get('password')})});"
+        "if(r.ok){location.href=(await r.json()).next}else{document.getElementById('err').textContent="
+        "r.status===429?'Zu viele Versuche. Bitte warte einen Moment.':"
+        "'E-Mail-Adresse oder Passwort ist falsch. Bitte überprüfe deine Eingaben.'}})")
+    login_form = ('<h2>Dein OBI.de Login</h2><form id="lf">'
                   '<label for="em">E-Mail-Adresse</label><input id="em" type="email" name="email">'
                   '<label for="pw">Passwort</label><input id="pw" type="password" name="password">'
-                  '<button type="submit">Anmelden</button></form>'
-                  '<p>oder</p><a href="/checkout/pickup">Weiter als Gast</a>')
+                  '<button type="submit">Anmelden</button><p id="err"></p></form>'
+                  '<p>Mit der Bestätigung schließt du einen Vertrag über die Nutzung der Handelsplattform.</p>'
+                  '<p>oder</p><a href="/checkout/pickup">Weiter als Gast</a>'
+                  f'<script>{login_js}</script>')
 
     async def checkout_login(_):
         return html(login_form)
 
     async def login_page(_):
-        return html("<h1>Mein Konto</h1>" if state["logged_in"] else login_form)
+        # "sticky-login": Anmeldeseite zeigt das Formular auch angemeldet (Gegenprobe darf nicht daran scheitern)
+        if state["logged_in"] and variant != "sticky-login":
+            return html("<h1>Mein Konto</h1>")
+        return html(login_form)
 
-    async def login_post(request):
-        form = await request.post()
-        state["logged_in"] = form.get("email") == CREDS["obi_email"] and form.get("password") == CREDS["obi_password"]
+    async def login_api(request):
+        data = await request.json()
+        state["login_posts"] = state.get("login_posts", 0) + 1
+        if variant == "rate-limit":
+            return web.json_response({"error": "too many"}, status=429)
+        state["logged_in"] = data.get("email") == CREDS["obi_email"] and data.get("password") == CREDS["obi_password"]
         state["guest"] = False
-        raise web.HTTPFound("/checkout/pickup" if state["cart"] else "/login")
+        if not state["logged_in"]:
+            return web.json_response({"error": "invalid"}, status=401)
+        return web.json_response({"next": "/checkout/pickup" if state["cart"] else "/"})
+
+    async def login_status(_):
+        if variant == "no-status-api":
+            return web.json_response({}, status=404)
+        return web.json_response({"isHeyObiUserLoggedIn": state["logged_in"]})
+
+    async def home(_):
+        return html("<h1>Startseite</h1>")
 
     async def pickup(_):
         return html('<h1>Abholung</h1><p>Du reservierst im Markt</p><a href="/checkout/review">Reservierung prüfen</a>')
@@ -125,7 +152,9 @@ def shop(variant: str) -> web.Application:
     app.router.add_post("/plus", plus)
     app.router.add_get("/checkout/login", checkout_login)
     app.router.add_get("/login", login_page)
-    app.router.add_post("/login", login_post)
+    app.router.add_post("/regi/auth/api/fe/login", login_api)
+    app.router.add_get("/api/pdp/v1/user/is-logged-in", login_status)
+    app.router.add_get("/", home)
     app.router.add_get("/checkout/pickup", pickup)
     app.router.add_get("/checkout/review", review)
     app.router.add_get("/done", done)
@@ -253,9 +282,35 @@ async def test_login_test(tmp_path):
 
 async def test_login_test_wrong_password(tmp_path):
     bad = Settings(obi_email=CREDS["obi_email"], obi_password="falsch")
-    res, _ = await run(tmp_path, "ok", dry_run=True, settings=bad, login_test=True)
+    res, state = await run(tmp_path, "ok", dry_run=True, settings=bad, login_test=True)
     assert res["result"] == "error", res
+    assert "Passwort ist falsch" in res["message"] and "RuntimeError" not in res["message"]
+    assert state["login_posts"] == 1          # kein zweiter Versuch (Kontosperre vermeiden)
 
+
+async def test_login_test_rate_limited(tmp_path):
+    res, state = await run(tmp_path, "rate-limit", dry_run=True, settings=Settings(**CREDS), login_test=True)
+    assert res["result"] == "error" and "Zu viele Anmeldeversuche" in res["message"], res
+    assert state["login_posts"] == 1
+
+
+async def test_login_test_trusts_status_api_not_login_page(tmp_path):
+    """Zeigt /login trotz Anmeldung das Formular, entscheidet OBIs Statusabfrage."""
+    res, state = await run(tmp_path, "sticky-login", dry_run=True, settings=Settings(**CREDS), login_test=True)
+    assert res["result"] == "login_ok", res
+    assert "OBI-Anmeldung antwortet mit HTTP 200" in res["steps"]
+
+
+async def test_login_test_without_status_api(tmp_path):
+    res, state = await run(tmp_path, "no-status-api", dry_run=True, settings=Settings(**CREDS), login_test=True)
+    assert res["result"] == "login_ok", res
+
+
+async def test_wrong_password_during_reservation_stops_clearly(tmp_path):
+    bad = Settings(obi_email=CREDS["obi_email"], obi_password="falsch")
+    res, state = await run(tmp_path, "login", dry_run=False, settings=bad)
+    assert res["result"] == "error" and "Passwort ist falsch" in res["message"], res
+    assert not state.get("submitted") and state["login_posts"] == 1
 
 
 # ------------------------------------------------------------------ Online-Warenkorb

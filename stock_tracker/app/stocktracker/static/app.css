@@ -55,6 +55,7 @@ h1 { font-size: 28px; font-weight: 700; letter-spacing: -0.01em; }
   backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px);
   display: flex; flex-direction: column; gap: 8px; min-height: 52px;
 }
+.hints[hidden] { display: none; }  /* sonst hebt display:flex das hidden-Attribut auf */
 .hint { display: flex; gap: 10px; align-items: flex-start; font-size: 15px; }
 .hint .ico { width: 20px; height: 20px; flex: none; margin-top: 1px; }
 .hint .ico svg { width: 20px; height: 20px; fill: var(--yellow); }

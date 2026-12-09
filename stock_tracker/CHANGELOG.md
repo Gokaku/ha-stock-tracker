@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.7.2
+
+- **Anmeldung repariert und klarer:** Das Add-on liest OBIs Antwort auf die Anmeldung (`/regi/auth/api/fe/login`) und meldet den Grund, z. B. „E-Mail-Adresse oder Passwort ist falsch“ (HTTP 401) oder „Zu viele Anmeldeversuche“ (429). Es gibt keinen automatischen zweiten Versuch, damit das Konto nicht gesperrt wird. Live mit einem erfundenen Konto geprüft.
+- **Anmeldung testen** prüft über OBIs eigene Statusabfrage (`user/is-logged-in`), ob die Anmeldung gilt. Vorher hat ein erneutes Öffnen der Anmeldeseite gelegentlich fälschlich „nicht bestätigt“ gemeldet.
+- Leerer grauer Balken oben entfernt (Hinweisbereich wurde trotz `hidden` angezeigt)
+- Marktkachel erklärt, wenn OBI für einen offline-Artikel keinen Markt meldet; Marktliste zeigt „+ N weitere Märkte“
+
 ## 0.7.1
 
 - App-Logo und Icon (Onyx-Stil), auch als Tab-Icon der Oberfläche

@@ -106,6 +106,7 @@
     const bulk = p.bulk_max_price ? `${p.bulk_quantity || 2} Stück bis ${eur(p.bulk_max_price)} €` : "";
     const note = [discount, target, bulk].filter(Boolean).join(" · ");
     const marketsOn = data.settings.market_stock_enabled && data.settings.postal_code_set;
+    const noMarkets = marketsOn && st.last_market_check && !stores.length;  // OBI meldet keinen Markt (z. B. Artikel offline)
 
     return `
     <article class="product" data-id="${p.id}">
@@ -130,7 +131,7 @@
       <div class="grid">
         <div class="card tile">
           <span class="label">Märkte mit Bestand</span>
-          <span class="big">${marketsOn ? withStock.length : "–"}<span class="unit">${marketsOn ? `von ${stores.length}` : "aus"}</span></span>
+          <span class="big">${marketsOn ? withStock.length : "–"}<span class="unit">${!marketsOn ? "aus" : noMarkets ? "gemeldet" : `von ${stores.length}`}</span></span>
           <span class="small">${marketsOn ? `im Umkreis ${data.settings.radius_km} km${data.settings.extra_postal_codes_count ? ` + ${data.settings.extra_postal_codes_count} PLZ` : ""}` : "Marktbestand aus"}</span>
         </div>
         <div class="card tile">
@@ -162,7 +163,8 @@
               <div class="row">
                 <div class="r-main"><div class="r-name">${esc(x.name)}</div><div class="r-sub">${x.km != null ? num(x.km) + " km" : x.ref_km != null ? `${num(x.ref_km)} km von ${esc(x.ref_plz)}` : "Entfernung unbekannt"}</div></div>
                 <span class="r-val ${x.qty > 0 ? "" : "muted"}">${x.qty > 0 ? x.qty + " Stück" : "0"}</span>
-              </div>`).join("") : `<p class="empty">Noch keine Marktdaten.</p>`}
+              </div>`).join("") + (stores.length > 8 ? `<p class="empty">+ ${stores.length - 8} weitere Märkte</p>` : "")
+              : `<p class="empty">${st.last_market_check ? "OBI meldet den Artikel gerade in keinem Markt – normal, solange er bei OBI offline ist. Sobald er auftaucht, kommt der Alarm." : "Noch keine Marktdaten."}</p>`}
           </div>
         </div>` : ""}
 

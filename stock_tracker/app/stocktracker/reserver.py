@@ -78,6 +78,18 @@ class LoginRequired(Exception):
     """OBI verlangt eine Anmeldung, aber in den Einstellungen ist kein Konto hinterlegt."""
 
 
+class LoginFailed(Exception):
+    """OBI hat die Anmeldung abgelehnt (Meldung ist für Menschen lesbar)."""
+
+
+# Anmeldung: so macht es obi.de selbst (live geprüft, Dez. 2026)
+LOGIN_API = "/regi/auth/api/fe/login"           # POST; falsche Daten -> HTTP 401
+LOGIN_STATUS_API = "/api/pdp/v1/user/is-logged-in"  # {"isHeyObiUserLoggedIn": true/false}
+LOGIN_ERROR = re.compile(
+    r"[^\n]*(passwort ist falsch|passwort falsch|zu viele|vorübergehend gesperrt|konto (ist )?gesperrt"
+    r"|bestätige deine e-mail|captcha)[^\n]*", re.I)
+
+
 class Reserver:
     def __init__(self, settings: Settings, data_dir: Path, base_url: str = BASE_URL):
         self.s = settings
@@ -114,6 +126,9 @@ class Reserver:
             except asyncio.TimeoutError:
                 await run.shot("zeitlimit")
                 return run.result("error", "Zeitlimit (3 Min.) überschritten")
+            except LoginFailed as err:
+                _LOG.warning("Anmeldung bei OBI fehlgeschlagen: %s", err)
+                return run.result("error", f"Anmeldung fehlgeschlagen: {err}")
             except Exception as err:  # noqa: BLE001
                 _LOG.exception("Reservierung fehlgeschlagen")
                 await run.shot("fehler")
@@ -136,6 +151,7 @@ class _Run:
         self.page: Any = None
         self._pw: Any = None
         self.log: list[str] = []
+        self.login_status: int | None = None  # HTTP-Status von OBIs Anmelde-Schnittstelle
 
     def result(self, result: str, message: str) -> dict[str, Any]:
         return {"result": result, "message": message, "shots_dir": str(self.shots), "steps": self.log}
@@ -208,16 +224,49 @@ class _Run:
         await pw.first.fill(self.o.s.obi_password)
         # Bildschirmfoto erst nach dem Absenden (kein Foto der ausgefüllten Zugangsdaten)
         submit = scope.get_by_role("button", name=re.compile(r"^\s*(anmelden|einloggen|login)\s*$", re.I))
-        if await submit.count() and await submit.first.is_visible():
-            await submit.first.click()
-        else:
-            await pw.first.press("Enter")
+        try:
+            async with self.page.expect_response(
+                lambda r: LOGIN_API in r.url and r.request.method == "POST", timeout=20000,
+            ) as info:
+                if await submit.count() and await submit.first.is_visible():
+                    await submit.first.click()
+                else:
+                    await pw.first.press("Enter")
+            self.login_status = (await info.value).status
+            self.step(f"OBI-Anmeldung antwortet mit HTTP {self.login_status}")
+        except Exception:  # noqa: BLE001 – Schnittstelle nicht gesehen (anderes Formular): Seite entscheidet
+            self.login_status = None
         await self.page.wait_for_load_state("domcontentloaded")
         await self.page.wait_for_timeout(2500)
         await self.shot("nach-login")
-        if await self.page.locator('input[type="password"]').first.is_visible():
-            raise RuntimeError("Login fehlgeschlagen (Passwort/Captcha?)")
+        status = self.login_status
+        if status in (400, 401, 403):
+            raise LoginFailed(await self._login_error_text() or "E-Mail-Adresse oder Passwort ist falsch")
+        if status == 429:
+            raise LoginFailed("Zu viele Anmeldeversuche – bitte später noch einmal testen")
+        if status is not None and status >= 500:
+            raise LoginFailed(f"OBI-Anmeldung antwortet mit HTTP {status} – später noch einmal testen")
+        if status is None and await self.page.locator('input[type="password"]').first.is_visible():
+            raise LoginFailed(await self._login_error_text()
+                              or "Passwortfeld noch sichtbar (Captcha oder Bestätigung? Bildschirmfotos ansehen)")
         return True
+
+    async def _login_error_text(self) -> str | None:
+        m = LOGIN_ERROR.search(await self._visible_texts())
+        return m.group(0).strip()[:160] if m else None
+
+    async def _logged_in(self) -> bool | None:
+        """OBIs eigene Statusabfrage (teilt die Cookies des Browsers). None = nicht erkennbar."""
+        try:
+            r = await self.page.request.get(f"{self.o.base_url}{LOGIN_STATUS_API}",
+                                            headers={"Accept": "application/json"})
+            if r.status != 200:
+                return None
+            data = await r.json()
+        except Exception:  # noqa: BLE001
+            return None
+        value = data.get("isHeyObiUserLoggedIn") if isinstance(data, dict) else None
+        return value if isinstance(value, bool) else None
 
     async def _check_consents(self) -> None:
         boxes = self.page.get_by_role("checkbox")
@@ -428,16 +477,22 @@ class _Run:
         await self.page.wait_for_timeout(2000)
         await self._accept_cookies()
         await self.shot("anmeldeseite")
-        if await self._login_if_needed():
-            self.step("Angemeldet")
-        else:
-            self.step("Kein Anmeldeformular – vermutlich schon angemeldet")
-        # Gegenprobe: noch einmal die Anmeldeseite – ohne Passwortfeld heißt angemeldet
+        submitted = await self._login_if_needed()  # wirft LoginFailed mit OBIs Begründung
+        self.step("Anmeldedaten abgeschickt" if submitted else "Kein Anmeldeformular – vermutlich schon angemeldet")
+        await self.page.wait_for_timeout(1500)
+        status = await self._logged_in()
+        self.step(f"OBI-Statusabfrage: {'angemeldet' if status else 'nicht angemeldet' if status is False else 'keine Antwort'}")
+        if status is True:
+            return self.result("login_ok", "Anmeldung klappt und bleibt gespeichert")
+        if submitted and self.login_status == 200:
+            note = " (OBIs Statusabfrage meldet noch „nicht angemeldet“)" if status is False else ""
+            return self.result("login_ok", f"OBI hat die Anmeldung angenommen{note}")
+        # Gegenprobe ohne Statusabfrage: Anmeldeseite ohne Passwortfeld heißt angemeldet
         await self.page.goto(f"{self.o.base_url}/login", wait_until="domcontentloaded")
         await self.page.wait_for_timeout(2000)
         await self.shot("gegenprobe")
         pw = self.page.locator('input[type="password"]')
-        if await pw.count() and await pw.first.is_visible():
+        if (await pw.count() and await pw.first.is_visible()) or status is False:
             return self.result("error", "Anmeldung nicht bestätigt – Bildschirmfotos ansehen (Captcha? Bestätigungs-Mail?)")
         return self.result("login_ok", "Anmeldung klappt und bleibt gespeichert")
 
