@@ -131,10 +131,15 @@ class Storage:
         sets = ", ".join(f"{k} = :{k}" for k in p)
         self._exec(f"UPDATE products SET {sets} WHERE id = :id", {**p, "id": product_id})
 
-    def delete_product(self, product_id: int) -> None:
+    def delete_product(self, product_id: int) -> list[str]:
+        """Produkt mit Status, Ereignissen und Reservierungen löschen. Gibt die Fotoordner zurück."""
+        dirs = [r["shots_dir"] for r in self._all(
+            "SELECT shots_dir FROM reservations WHERE product_id = ?", (product_id,)) if r["shots_dir"]]
+        self._exec("DELETE FROM reservations WHERE product_id = ?", (product_id,))
         self._exec("DELETE FROM status WHERE product_id = ?", (product_id,))
         self._exec("DELETE FROM events WHERE product_id = ?", (product_id,))
         self._exec("DELETE FROM products WHERE id = ?", (product_id,))
+        return dirs
 
     def products(self, active_only: bool = False) -> list[dict[str, Any]]:
         sql = "SELECT * FROM products"
@@ -183,6 +188,8 @@ class Storage:
                 "DELETE FROM events WHERE kind IN ('error', 'info', 'blocked') AND id <= ?",
                 (cur.lastrowid - self.MAX_EVENTS,),
             )
+            # alles andere (Verfügbarkeit, Alarme) erst viel später, damit die Datenbank nicht endlos wächst
+            self._exec("DELETE FROM events WHERE id <= ?", (cur.lastrowid - self.MAX_EVENTS * 10,))
 
     def events(self, product_id: int | None = None, limit: int = 50) -> list[dict[str, Any]]:
         if product_id is None:

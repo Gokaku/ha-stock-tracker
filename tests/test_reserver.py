@@ -25,7 +25,9 @@ CREDS = {"obi_email": "test@example.org", "obi_password": "geheim"}
 
 def shop(variant: str) -> web.Application:
     """Nachbau des OBI-Ablaufs mit den echten Knopftexten aus OBIs Kassen-Code."""
-    state = {"store": None, "cart": 1 if variant == "full-cart" else 0, "logged_in": False}
+    state = {"store": None, "cart": 1 if variant == "already" else 0, "logged_in": False,
+             "foreign": variant == "full-cart"}
+    store_names = {"045": "OBI Markt Süd"}
 
     def html(body: str) -> web.Response:
         return web.Response(content_type="text/html", text=PAGE.format(body))
@@ -54,28 +56,43 @@ def shop(variant: str) -> web.Application:
         form = await request.post()
         state["channel"] = form.get("ch", "pickup")
         state["cart"] += 1
+        if variant == "foreign-after-add":  # z. B. am Handy gleichzeitig etwas hinzugefügt
+            state["foreign"] = True
         raise web.HTTPFound("/p/1/x")
 
     async def cart(_):
         n = state["cart"]
-        if not n:
-            return html("<h1>Warenkorb</h1><p>Dein Warenkorb ist leer.</p>")
+        foreign = ('<a href="/p/9/fremd">Fremder Artikel</a><form method="post" action="/remove?item=9">'
+                   '<button type="submit" aria-label="Entferne aus Warenkorb Fremder Artikel"></button></form>'
+                   if state["foreign"] else "")
+        reco = '<a href="/p/1/x?preselectedKp=true">Empfehlung</a>'  # wie echt: Empfehlungen tragen ?preselectedKp
+        total = n + (1 if state["foreign"] else 0)
+        if not total:
+            return html(f"<h1>Warenkorb</h1><p>Dein Warenkorb ist leer.</p>{reco}")
         nxt = "/checkout/login" if variant == "login" and not state["logged_in"] else "/checkout/pickup"
-        return html(
-            f'<h1>Warenkorb ({n})</h1><p>{n} Artikel zur {"Lieferung" if state.get("channel") == "delivery" else "Abholung"}</p><p>Midea PortaSplit – Markt {state["store"]}</p>'
+        store = "OBI Markt Nord" if variant == "wrong-store" else store_names.get(state["store"], "OBI Markt ?")
+        ours = (
+            f'<a href="/p/1/x">Midea PortaSplit</a><p>Abholung im</p><p>{store}</p>'
             '<button type="button" aria-label="Produktanzahl reduzieren">-</button>'
             f'<input type="number" aria-label="Produktanzahl" value="{n}" readonly>'
             '<form method="post" action="/plus"><button type="submit" aria-label="Produktanzahl erhöhen">+</button></form>'
-            '<form method="post" action="/remove"><button type="submit" '
-            'aria-label="Entferne aus Warenkorb Midea PortaSplit"></button></form>'
+            '<form method="post" action="/remove?item=1"><button type="submit" '
+            'aria-label="Entferne aus Warenkorb Midea PortaSplit"></button></form>' if n else "")
+        return html(
+            f'<h1>Warenkorb ({total})</h1><p>{total} Artikel zur {"Lieferung" if state.get("channel") == "delivery" else "Abholung"}</p>'
+            f'{ours}{foreign}{reco}'
             f'<a href="/shop">Weiter einkaufen</a> <a href="{nxt}">Weiter zur Reservierung</a>')
 
     async def plus(_):
         state["cart"] += 1
         raise web.HTTPFound("/buy/cart")
 
-    async def remove(_):
-        state["cart"] = 0
+    async def remove(request):
+        if request.query.get("item") == "9":
+            state["foreign"] = False
+            state["foreign_removed"] = True
+        else:
+            state["cart"] = 0
         raise web.HTTPFound("/buy/cart")
 
     # Wie obi.de: Formular schickt per Skript an /regi/auth/api/fe/login, 401 bei falschen Daten
@@ -239,7 +256,7 @@ async def test_cart_with_other_items_aborts_before_adding(tmp_path):
     res, state = await run(tmp_path, "full-cart", dry_run=False)
     assert res["result"] == "error"
     assert "schon 1 Artikel" in res["message"]
-    assert state["cart"] == 1 and state["store"] is None  # nichts verändert
+    assert state["cart"] == 0 and state["foreign"] and state["store"] is None  # nichts verändert
 
 
 async def test_redirect_to_other_article_aborts(tmp_path):
@@ -297,7 +314,7 @@ async def test_login_test(tmp_path):
 
 
 async def test_login_test_wrong_password(tmp_path):
-    bad = Settings(obi_email=CREDS["obi_email"], obi_password="falsch")
+    bad = Settings(obi_email=CREDS["obi_email"], obi_password="Falsch-Pw-123")
     res, state = await run(tmp_path, "ok", dry_run=True, settings=bad, login_test=True)
     assert res["result"] == "error", res
     assert "Passwort ist falsch" in res["message"] and "RuntimeError" not in res["message"]
@@ -323,7 +340,7 @@ async def test_login_test_without_status_api(tmp_path):
 
 
 async def test_wrong_password_during_reservation_stops_clearly(tmp_path):
-    bad = Settings(obi_email=CREDS["obi_email"], obi_password="falsch")
+    bad = Settings(obi_email=CREDS["obi_email"], obi_password="Falsch-Pw-123")
     res, state = await run(tmp_path, "login", dry_run=False, settings=bad)
     assert res["result"] == "error" and "Passwort ist falsch" in res["message"], res
     assert not state.get("submitted") and state["login_posts"] == 1
@@ -359,9 +376,41 @@ async def test_cart_prepare_two_pieces(tmp_path):
 
 
 async def test_cart_prepare_is_idempotent(tmp_path):
-    res, state = await run(tmp_path, "full-cart", dry_run=False, settings=Settings(**CREDS), cart=True)
+    res, state = await run(tmp_path, "already", dry_run=False, settings=Settings(**CREDS), cart=True)
     assert res["result"] == "cart_ok" and "schon" in res["message"]
     assert state["cart"] == 1
+
+
+async def test_cart_prepare_with_foreign_item_still_adds_ours(tmp_path):
+    """Ein anderer Artikel (oder eine Empfehlung mit unserem Link) heißt nicht „liegt schon drin“."""
+    res, state = await run(tmp_path, "full-cart", dry_run=False, settings=Settings(**CREDS), cart=True)
+    assert res["result"] == "cart_ok" and "schon" not in res["message"], res
+    assert state["cart"] == 1 and state["foreign"]
+
+
+async def test_wrong_store_in_cart_aborts(tmp_path):
+    res, state = await run(tmp_path, "wrong-store", dry_run=False, settings=Settings(**CREDS))
+    assert res["result"] == "error" and "nicht der Markt" in res["message"], res
+    assert not state.get("submitted")
+    assert state["cart"] == 0  # eigener Artikel wieder raus, blockiert keinen späteren Versuch
+
+
+async def test_dry_run_cleanup_never_removes_foreign_items(tmp_path):
+    res, state = await run(tmp_path, "foreign-after-add", dry_run=True, settings=Settings(**CREDS))
+    assert res["result"] == "error" and "2 Artikel" in res["message"], res
+    assert state["cart"] == 0                                   # unserer wieder raus
+    assert state["foreign"] and not state.get("foreign_removed")  # fremder bleibt
+
+
+async def test_error_after_submit_is_unclear(tmp_path, monkeypatch):
+    """Nach „Jetzt reservieren“ darf ein Fehler nie „nicht reserviert“ heißen (sonst zweite Reservierung)."""
+    import stocktracker.reserver as rs
+
+    async def boom(self, final):
+        raise RuntimeError("Seite abgestürzt")
+    monkeypatch.setattr(rs._Run, "_wait_for_confirmation", boom)
+    res, state = await run(tmp_path, "ok", dry_run=False, settings=Settings(**CREDS))
+    assert state.get("submitted") and res["result"] == "unclear", res
 
 
 async def test_cart_prepare_without_delivery(tmp_path):
@@ -388,7 +437,8 @@ async def test_item_left_in_cart_means_not_reserved(tmp_path, monkeypatch):
     import stocktracker.reserver as rs
     monkeypatch.setattr(rs, "CONFIRM_WAIT_MS", 3000)
     res, state = await run(tmp_path, "stuck-submit", dry_run=False, settings=Settings(**CREDS))
-    assert res["result"] == "error" and "noch im Warenkorb" in res["message"], res
+    # „unklar“ statt „Fehler“: verhindert eine automatische zweite Reservierung
+    assert res["result"] == "unclear" and "noch im Warenkorb" in res["message"], res
 
 
 # ------------------------------------------------------------------ Warenkorb-Text, Aufräumen
@@ -416,3 +466,45 @@ def test_old_screenshot_runs_are_pruned(tmp_path):
     r._prune_shots()
     left = sorted(p.name for p in r.shots_root.iterdir())
     assert len(left) == KEEP_SHOT_RUNS and left[0] == "20261209-000005_1_045"
+
+
+# ------------------------------------------------------------------ Sicherheit
+
+
+def test_browser_env_has_no_tokens(monkeypatch):
+    from stocktracker.reserver import browser_env
+    monkeypatch.setenv("SUPERVISOR_TOKEN", "abc")
+    monkeypatch.setenv("HOME", "/root")
+    env = browser_env()
+    assert "SUPERVISOR_TOKEN" not in env and env["HOME"] == "/root" and env["PATH"]
+
+
+def test_only_obi_hosts_allowed():
+    from stocktracker.reserver import allowed_host
+    assert allowed_host("www.obi.de", "www.obi.de") and allowed_host("assets.obi.de", "www.obi.de")
+    assert allowed_host("127.0.0.1", "127.0.0.1")
+    for bad in ("www.googletagmanager.com", "obi.de.evil.com", "evilobi.de", "pay.google.com"):
+        assert not allowed_host(bad, "www.obi.de"), bad
+
+
+def test_shot_folder_cannot_escape(tmp_path):
+    from stocktracker.reserver import safe_part
+    assert safe_part("x/../../../../tmp/pwn") == "x-tmp-pwn"
+    assert safe_part("240") == "240" and safe_part("") == "x"
+
+
+def test_article_link_is_exact():
+    from stocktracker.reserver import article_link
+    rx = article_link("2166700")
+    assert rx.search("https://www.obi.de/p/2166700/universal-blumenerde")
+    assert rx.search("/p/2166700?x=1") and rx.search("/p/2166700")
+    assert not rx.search("/p/21667001/andere") and not rx.search("/p/1216670/x")
+
+
+def test_secrets_are_scrubbed(tmp_path):
+    from stocktracker.reserver import Reserver, _Run
+    r = Reserver(Settings(**CREDS), tmp_path)
+    run_ = _Run(r, {"article": "1"}, StoreStock("045", "Süd", 1), True, tmp_path)
+    res = run_.scrub({"message": "Fehler bei test@example.org mit geheim", "steps": ["geheim"]})
+    assert "test@example.org" not in res["message"] and "geheim" not in res["message"]
+    assert res["steps"] == ["***"]

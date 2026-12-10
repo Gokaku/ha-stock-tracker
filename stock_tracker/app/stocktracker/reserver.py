@@ -24,7 +24,7 @@ import re
 from datetime import datetime
 from pathlib import Path
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 from .adapters.obi import BASE_URL, USER_AGENT, product_url
 from .config import Settings, playwright_proxy
@@ -68,19 +68,44 @@ CONFIRMATION = re.compile(
     r"|reservierungsnummer)",
     re.I | re.S,
 )
-CONSENT_LABEL = re.compile(r"(agb|geschäftsbedingungen|reservierungsbedingungen|datenschutz)", re.I)
-CONSENT_SKIP = re.compile(r"(newsletter|werbung|marketing|angebote|e-mail-informationen|kundenkonto anlegen|zahlungspflichtig)", re.I)
+# Nur Pflicht-Bedingungen anhaken; „Datenschutz“ allein reicht nicht (oft Werbe-Einwilligung)
+CONSENT_LABEL = re.compile(r"(\bagb\b|geschäftsbedingungen|reservierungsbedingungen|nutzungsbedingungen)", re.I)
+CONSENT_SKIP = re.compile(
+    r"(newsletter|werbung|marketing|angebote|e-mail|informiert|aktion|service|news|personalis|einwillig"
+    r"|kontakt|kundenkonto anlegen|zahlungspflichtig)", re.I)
 # Echt (Dez. 2026): aria-label „Entferne aus Warenkorb <Artikelname>“, data-ui-name="position-delete-button"
 CART_REMOVE = re.compile(r"^\s*(entfernen|löschen|artikel entfernen|aus dem warenkorb entfernen|entferne aus warenkorb\b.*)\s*$", re.I)
 # Echt: „1 Artikel zur Abholung“ / „2 Artikel zur Lieferung“ (zählt Stück; steht auch in der Zusammenfassung)
 CART_COUNT = re.compile(r"(\d+)\s+Artikel\s+zur\s+(Abholung|Lieferung)", re.I)
 CART_EMPTY = re.compile(r"warenkorb ist (noch )?leer", re.I)
-KEEP_SHOT_RUNS = 40  # ältere Bildschirmfoto-Ordner werden gelöscht (Speicher auf dem Pi)
+KEEP_SHOT_RUNS = 20  # ältere Bildschirmfoto-Ordner werden gelöscht (Speicher, Backups, Datenschutz)
+KEEP_SHOT_DAYS = 30
 # Hinweise der Kasse, wenn ein Pflichtfeld fehlt (z. B. Telefonnummer im Konto nicht hinterlegt)
 CHECKOUT_ERROR = re.compile(
     r"[^\n]*(bitte (gib|wähle|fülle|trage|überprüfe)|pflichtfeld|ist erforderlich|ungültig|fehlt)[^\n]*", re.I)
 CONFIRM_WAIT_MS = 45000  # nach „Jetzt reservieren“ lädt OBI die Bestätigung erst nach einer Weile
 CHECKOUT_WAIT_MS = 30000  # OBIs Kasse zeigt erst Platzhalter; auf dem Pi dauert das Laden länger
+RUN_TIMEOUT_S = 360
+BUYBOX_ADD = '[data-testid="pdp-buybox-add-to-cart-button"]'  # echt (Dez. 2026)
+# Zugangsdaten-Felder werden auf Bildschirmfotos geschwärzt
+SECRET_INPUTS = 'input[type="email"], input[type="password"], input[autocomplete="username"], input[name*="mail" i]'
+_SAFE_PART = re.compile(r"[^0-9A-Za-z-]+")
+
+
+def allowed_host(host: str, base_host: str) -> bool:
+    """Der Browser lädt nur OBI-Seiten (keine Werbung, kein Tracking, weniger Angriffsfläche)."""
+    host = host.lower()
+    return host == base_host or host == "obi.de" or host.endswith(".obi.de")
+
+
+def safe_part(value: Any, limit: int = 24) -> str:
+    """Teil eines Ordnernamens: nur Ziffern, Buchstaben, Bindestrich."""
+    return _SAFE_PART.sub("-", str(value))[:limit].strip("-") or "x"
+
+
+def article_link(article: str) -> re.Pattern:
+    """Link/URL genau dieses Artikels (/p/2166700/… – nicht /p/21667001/…)."""
+    return re.compile(rf"/p/{re.escape(str(article))}(?:[/?#]|$)")
 
 
 def cart_count(body: str) -> int | None:
@@ -92,6 +117,14 @@ def cart_count(body: str) -> int | None:
         ch = m.group(2).lower()
         per_channel[ch] = max(per_channel.get(ch, 0), int(m.group(1)))
     return sum(per_channel.values()) if per_channel else None
+
+
+def browser_env() -> dict[str, str]:
+    """Minimale Umgebung für Chromium – ohne Tokens oder Passwörter des Add-ons."""
+    keep = ("HOME", "PATH", "LANG", "LC_ALL", "TZ", "TMPDIR", "XDG_RUNTIME_DIR", "FONTCONFIG_PATH")
+    env = {k: os.environ[k] for k in keep if k in os.environ}
+    env.setdefault("PATH", "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
+    return env
 
 
 class LoginRequired(Exception):
@@ -138,32 +171,41 @@ class Reserver:
         """Nur die letzten Läufe behalten (Ordnernamen beginnen mit Datum und Uhrzeit)."""
         import shutil
 
+        import time
+
         runs = sorted(d for d in self.shots_root.iterdir() if d.is_dir())
-        for old in runs[:-KEEP_SHOT_RUNS]:
+        cutoff = time.time() - KEEP_SHOT_DAYS * 86400
+        for old in runs[:-KEEP_SHOT_RUNS] + [d for d in runs[-KEEP_SHOT_RUNS:] if d.stat().st_mtime < cutoff]:
             shutil.rmtree(old, ignore_errors=True)
 
     async def _guarded(self, product: dict, store: StoreStock, dry_run: bool, qty: int, mode: str) -> dict:
         async with self._lock:
             ts = datetime.now().strftime("%Y%m%d-%H%M%S")
-            shots = self.shots_root / f"{ts}_{product['article']}_{store.store_id}"
+            # Ordnername nur aus sicheren Zeichen (Marktnummer kommt aus OBIs Antwort)
+            shots = self.shots_root / f"{ts}_{safe_part(product['article'])}_{safe_part(store.store_id)}"
+            if shots.resolve().parent != self.shots_root.resolve():
+                raise ValueError("ungültiger Ordner für Bildschirmfotos")
             shots.mkdir(parents=True, exist_ok=True)
             self._prune_shots()
             run = _Run(self, product, store, dry_run, shots, qty)
             try:
                 job = {"login": run.login_check, "cart": run.cart_prepare, "reserve": run.execute}[mode]()
-                return await asyncio.wait_for(job, timeout=240)
+                return run.scrub(await asyncio.wait_for(job, timeout=RUN_TIMEOUT_S))
             except asyncio.TimeoutError:
                 await run.shot("zeitlimit")
-                return run.result("error", "Zeitlimit (4 Min.) überschritten")
+                return run.scrub(await run.failed(f"Zeitlimit ({RUN_TIMEOUT_S // 60} Min.) überschritten"))
             except LoginFailed as err:
-                _LOG.warning("Anmeldung bei OBI fehlgeschlagen: %s", err)
-                return run.result("error", f"Anmeldung fehlgeschlagen: {err}")
+                _LOG.warning("Anmeldung bei OBI fehlgeschlagen: %s", run.scrub_text(str(err)))
+                return run.scrub(await run.failed(f"Anmeldung fehlgeschlagen: {err}"))
             except Exception as err:  # noqa: BLE001
-                _LOG.exception("Reservierung fehlgeschlagen")
+                _LOG.error("Reservierung fehlgeschlagen: %s", run.scrub_text(f"{type(err).__name__}: {err}"))
                 await run.shot("fehler")
-                return run.result("error", f"{type(err).__name__}: {err}")
+                return run.scrub(await run.failed(f"{type(err).__name__}: {err}"))
             finally:
-                await run.close()
+                try:
+                    await run.close()
+                except Exception as err:  # noqa: BLE001 – Browser schon weg: Ergebnis trotzdem liefern
+                    _LOG.warning("Browser ließ sich nicht sauber schließen: %s", type(err).__name__)
 
 
 class _Run:
@@ -181,16 +223,45 @@ class _Run:
         self._pw: Any = None
         self.log: list[str] = []
         self.login_status: int | None = None  # HTTP-Status von OBIs Anmelde-Schnittstelle
+        self.submitted = False  # „Jetzt reservieren“ wurde (vielleicht) geklickt
+        self.added = False      # Artikel wurde in den Warenkorb gelegt
+        self.cleaned = False    # eigener Artikel wieder aus dem Warenkorb entfernt
 
     def result(self, result: str, message: str) -> dict[str, Any]:
         return {"result": result, "message": message, "shots_dir": str(self.shots), "steps": self.log}
+
+    async def failed(self, message: str) -> dict[str, Any]:
+        """Fehler mitten im Ablauf. Nach dem Absenden heißt ein Fehler nicht „nicht reserviert“."""
+        if self.submitted:
+            return self.result("unclear", f"Abgesendet, danach Fehler ({message}) – bitte im OBI-Konto prüfen")
+        # Vor dem Absenden ist nichts reserviert: eigenen Artikel wieder raus, sonst blockiert er den
+        # nächsten Versuch („Warenkorb nicht leer“)
+        if self.added and not self.cleaned and self.page is not None:
+            try:
+                await asyncio.wait_for(self._remove_from_cart(), timeout=60)
+            except Exception:  # noqa: BLE001
+                self.step("Hinweis: Warenkorb nicht geleert – bitte selbst prüfen")
+        return self.result("error", message)
+
+    def scrub_text(self, text: str) -> str:
+        """Zugangsdaten nie in Meldungen, Schritten oder Protokoll."""
+        for secret in (self.o.s.obi_email, self.o.s.obi_password):
+            if secret and len(secret) >= 4:
+                text = text.replace(secret, "***")
+        return text
+
+    def scrub(self, res: dict[str, Any]) -> dict[str, Any]:
+        res["message"] = self.scrub_text(str(res.get("message", "")))
+        res["steps"] = [self.scrub_text(s) for s in res.get("steps", [])]
+        return res
 
     async def shot(self, label: str) -> None:
         if self.page is None:
             return
         self.n += 1
         try:
-            await self.page.screenshot(path=str(self.shots / f"{self.n:02d}-{label}.png"), full_page=False)
+            await self.page.screenshot(path=str(self.shots / f"{self.n:02d}-{label}.png"), full_page=False,
+                                       mask=[self.page.locator(SECRET_INPUTS)], timeout=10000)
         except Exception:  # noqa: BLE001
             pass
 
@@ -203,8 +274,10 @@ class _Run:
             if self.ctx is not None:
                 await self.ctx.close()
         finally:
+            self.ctx = self.page = None
             if self._pw is not None:
-                await self._pw.stop()
+                pw, self._pw = self._pw, None
+                await pw.stop()
 
     # ------------------------------------------------------------------ Hilfen
     async def _click_first(self, pattern: re.Pattern, roles=("button", "link", "radio", "tab")) -> bool:
@@ -253,14 +326,15 @@ class _Run:
         await pw.first.fill(self.o.s.obi_password)
         # Bildschirmfoto erst nach dem Absenden (kein Foto der ausgefüllten Zugangsdaten)
         submit = scope.get_by_role("button", name=re.compile(r"^\s*(anmelden|einloggen|login)\s*$", re.I))
+        if not (await submit.count() and await submit.first.is_visible()):
+            # Kein eindeutiges Anmeldeformular (z. B. Passwortfeld in der Kasse): nichts abschicken
+            await self.page.locator('input[type="password"]').first.fill("")
+            raise LoginFailed("Anmeldeformular ohne „Anmelden“-Knopf – Bildschirmfotos ansehen")
         try:
             async with self.page.expect_response(
                 lambda r: LOGIN_API in r.url and r.request.method == "POST", timeout=20000,
             ) as info:
-                if await submit.count() and await submit.first.is_visible():
-                    await submit.first.click()
-                else:
-                    await pw.first.press("Enter")
+                await submit.first.click()
             self.login_status = (await info.value).status
             self.step(f"OBI-Anmeldung antwortet mit HTTP {self.login_status}")
         except Exception:  # noqa: BLE001 – Schnittstelle nicht gesehen (anderes Formular): Seite entscheidet
@@ -367,14 +441,44 @@ class _Run:
             except Exception:  # noqa: BLE001
                 continue
 
-    async def _cart_count(self, shot: str | None = None) -> int | None:
+    async def _cart_count(self, shot: str | None = None, tries: int = 1) -> int | None:
         """Anzahl Artikel im Warenkorb (0 bei leerem Warenkorb, None wenn nicht erkennbar)."""
-        await self.page.goto(f"{self.o.base_url}{CART_PATH}", wait_until="domcontentloaded")
-        await self.page.wait_for_timeout(2000)
-        await self._accept_cookies()
+        count = None
+        for attempt in range(max(1, tries)):
+            await self.page.goto(f"{self.o.base_url}{CART_PATH}", wait_until="domcontentloaded")
+            await self.page.wait_for_timeout(2000 + 2000 * attempt)
+            await self._accept_cookies()
+            count = cart_count(await self._visible_texts())
+            if count is not None:
+                break
         if shot:
             await self.shot(shot)
-        return cart_count(await self._visible_texts())
+        return count
+
+    async def _has_our_item(self) -> bool:
+        """Im Warenkorb verlinkt: /p/<Artikelnummer>/… (Empfehlungen tragen ?preselectedKp=true)."""
+        want = article_link(self.p["article"])
+        try:
+            hrefs = await self.page.locator('a[href*="/p/"]').evaluate_all(
+                "els => els.map(e => e.getAttribute('href') || '')")
+        except Exception:  # noqa: BLE001
+            return False
+        return any(want.search(h) and "preselectedKp" not in h for h in hrefs)
+
+    def _store_short(self) -> str:
+        name = re.sub(r"^\s*OBI\s+Markt\s+", "", self.store.name or "", flags=re.I).strip()
+        return name
+
+    async def _add_to_cart(self) -> bool:
+        """Knopf in der Kaufbox (echt: data-testid), sonst irgendein sichtbarer „In den Warenkorb“-Knopf."""
+        box = self.page.locator(BUYBOX_ADD)
+        try:
+            if await box.count() and await box.first.is_visible() and await box.first.is_enabled():
+                await box.first.click()
+                return True
+        except Exception:  # noqa: BLE001
+            pass
+        return await self._click_first(ADD_TO_CART, roles=("button",))
 
     async def _cart_positions(self) -> int:
         """Anzahl Positionen im Warenkorb = sichtbare „Entfernen“-Knöpfe."""
@@ -415,26 +519,45 @@ class _Run:
                     break
         await self.page.wait_for_timeout(1000)
 
-    async def _remove_from_cart(self) -> None:
-        """Nach dem Testlauf den Artikel wieder entfernen (best effort).
+    async def _our_remove_buttons(self) -> list[Any]:
+        """Nur „Entfernen“-Knöpfe unseres Artikels (aria-label „Entferne aus Warenkorb <Name>“).
 
-        Vorher wurde geprüft, dass der Warenkorb nur unseren Artikel enthält; sonst bliebe er
-        liegen und der nächste echte Lauf bräche mit „2 Artikel“ ab.
+        Ohne bekannten Namen nur, wenn genau eine Position im Warenkorb liegt – fremde Artikel
+        werden nie entfernt.
         """
+        buttons = self.page.get_by_role("button", name=CART_REMOVE)
+        visible = []
+        for i in range(await buttons.count()):
+            if await buttons.nth(i).is_visible():
+                visible.append(buttons.nth(i))
+        name = re.sub(r"\s+", " ", (self.p.get("name") or "")).strip().lower()[:25]
+        if not name:
+            return visible[:1] if len(visible) == 1 else []
+        out = []
+        for b in visible:
+            label = re.sub(r"\s+", " ", ((await b.get_attribute("aria-label")) or (await b.inner_text()) or "")).lower()
+            if name in label:
+                out.append(b)
+        return out
+
+    async def _remove_from_cart(self) -> None:
+        """Nach dem Testlauf unseren Artikel wieder entfernen (best effort, nur unseren)."""
         try:
             await self.page.goto(f"{self.o.base_url}{CART_PATH}", wait_until="domcontentloaded")
             await self.page.wait_for_timeout(1500)
+            removed = 0
             for _ in range(3):
-                buttons = self.page.get_by_role("button", name=CART_REMOVE)
-                if not await buttons.count() or not await buttons.first.is_visible():
+                mine = await self._our_remove_buttons()
+                if not mine:
                     break
-                await buttons.first.click()
+                await mine[0].click()
+                removed += 1
                 await self.page.wait_for_load_state("domcontentloaded")
                 await self.page.wait_for_timeout(1500)
-            left = cart_count(await self._visible_texts())
-            if left:
+            self.cleaned = True
+            if await self._has_our_item():
                 self.step("Hinweis: Artikel konnte nicht aus dem Warenkorb entfernt werden – bitte selbst leeren")
-            else:
+            elif removed:
                 self.step("Warenkorb nach dem Testlauf geleert")
             await self.shot("warenkorb-geleert")
         except Exception as err:  # noqa: BLE001
@@ -462,7 +585,18 @@ class _Run:
             user_agent=USER_AGENT,
             viewport={"width": 1280, "height": 900},
             proxy=self._proxy(),
+            # Der Browser bekommt keine Umgebungsvariablen des Add-ons (v. a. nicht SUPERVISOR_TOKEN)
+            env=browser_env(),
         )
+        base_host = urlsplit(self.o.base_url).hostname or ""
+
+        async def only_obi(route: Any) -> None:
+            if allowed_host(urlsplit(route.request.url).hostname or "", base_host):
+                await route.continue_()
+            else:
+                await route.abort()
+
+        await self.ctx.route("**/*", only_obi)
         self.page = self.ctx.pages[0] if self.ctx.pages else await self.ctx.new_page()
         self.page.set_default_timeout(15000)
 
@@ -482,11 +616,10 @@ class _Run:
         if not await self._ensure_login():
             self.step("Hinweis: kein OBI-Konto – der Warenkorb liegt nur im Browser des Add-ons")
         url = self.p.get("url") or product_url(self.p["article"])
-        name = (self.p.get("name") or "")[:25].lower()
 
         # Liegt er schon drin (z. B. nach einem Neustart)? Dann nicht noch einmal hinzufügen.
-        count = await self._cart_count()
-        if count and name and name in (await self._visible_texts()).lower():
+        count = await self._cart_count(tries=2)
+        if count and await self._has_our_item():
             await self.shot("schon-im-warenkorb")
             return self.result("cart_ok", "Liegt schon im Warenkorb")
 
@@ -496,7 +629,7 @@ class _Run:
             await self.shot("produktseite-offline")
             return self.result("error", f"Produktseite offline (HTTP {resp.status})")
         await self._accept_cookies()
-        if f"/p/{self.p['article']}" not in self.page.url:
+        if not article_link(self.p["article"]).search(self.page.url):
             return self.result("error", "Produktseite leitet auf einen anderen Artikel um – abgebrochen")
         if DELIVERY_UNAVAILABLE.search(await self._visible_texts()):
             await self.shot("keine-lieferung")
@@ -514,13 +647,15 @@ class _Run:
             await self.shot("keine-lieferung")
             return self.result("error", "Option „Lieferung nach Hause“ nicht gefunden")
         await self.shot("lieferung")
-        if not await self._click_first(ADD_TO_CART, roles=("button",)):
+        if not await self._add_to_cart():
             return self.result("error", "Knopf „In den Warenkorb“ nicht gefunden")
         self.step("In den Warenkorb gelegt")
         await self.page.wait_for_timeout(2500)
 
         before = count or 0
-        count = await self._cart_count(shot="warenkorb")
+        count = await self._cart_count(shot="warenkorb", tries=2)
+        if not await self._has_our_item():
+            return self.result("error", "Artikel ist nicht im Warenkorb angekommen")
         body = (await self._visible_texts()).lower()
         if "zur abholung" in body and "lieferung" not in body:
             await self._remove_from_cart()
@@ -529,11 +664,15 @@ class _Run:
         if self.qty > 1:
             if await self._cart_positions() == 1:
                 await self._set_quantity()
-                actual = await self._cart_count(shot="warenkorb-menge") or await self._quantity_value() or 1
-                if actual > self.qty:
+                actual = await self._cart_count(shot="warenkorb-menge", tries=2) or await self._quantity_value()
+                if actual is None:
+                    self.step("Hinweis: Menge im Warenkorb nicht erkennbar – bitte in der App prüfen")
+                    actual = 1
+                elif actual > self.qty:
                     await self._remove_from_cart()
                     return self.result("error", f"Menge ließ sich nicht sicher setzen ({actual} statt {self.qty}) – entfernt")
-                self.step(f"Menge auf {actual} gesetzt")
+                else:
+                    self.step(f"Menge auf {actual} gesetzt")
             else:
                 self.step("Hinweis: weitere Artikel im Warenkorb – Menge bitte selbst anpassen")
         if before:
@@ -581,11 +720,14 @@ class _Run:
             return self.result("error", f"Produktseite offline (HTTP {resp.status})")
         await self._accept_cookies()
         await self.shot("produktseite")
-        if f"/p/{self.p['article']}" not in self.page.url:
+        if not article_link(self.p["article"]).search(self.page.url):
             return self.result("error", "Produktseite leitet auf einen anderen Artikel um – abgebrochen")
 
         # 2. Warenkorb muss leer sein (sonst landen fremde Artikel in der Reservierung)
-        count = await self._cart_count()
+        count = await self._cart_count(tries=3)
+        if count is None:
+            await self.shot("warenkorb-unklar")
+            return self.result("error", "Warenkorb nicht lesbar – abgebrochen, bitte selbst reservieren")
         if count:
             return self.result("error", f"Warenkorb enthält schon {count} Artikel (evtl. vom Online-Warenkorb) – "
                                         "abgebrochen, bitte selbst reservieren")
@@ -600,6 +742,8 @@ class _Run:
         await self.page.wait_for_timeout(1500)
         await self._accept_cookies()
         await self.shot("markt-gesetzt")
+        if not article_link(self.p["article"]).search(self.page.url):
+            return self.result("error", "Nach dem Marktwechsel nicht mehr auf der Produktseite – abgebrochen")
 
         # 4. Reservieren & Abholen, Menge, Warenkorb
         if await self._click_first(CHANNEL_RESERVE, roles=("radio", "button", "tab")):
@@ -609,28 +753,32 @@ class _Run:
             await self.shot("kein-reservieren")
             return self.result("error", "„Reservieren & Abholen“ wird für diesen Markt nicht angeboten")
         await self.shot("kanal")
-        if not await self._click_first(ADD_TO_CART, roles=("button",)):
+        self.added = True  # ab hier räumt ein Testlauf auch bei Fehlern den Warenkorb auf
+        if not await self._add_to_cart():
+            self.added = False
             return self.result("error", "Knopf „In den Warenkorb“ nicht gefunden")
         self.step("In den Warenkorb gelegt")
         await self.page.wait_for_timeout(2500)
         await self.shot("warenkorb-overlay")
 
-        # 5. Warenkorb prüfen: genau eine Position (unsere), dann Menge setzen
-        count = await self._cart_count(shot="warenkorb")
+        # 5. Warenkorb prüfen: genau eine Position (unsere), richtiger Markt, dann Menge setzen
+        count = await self._cart_count(shot="warenkorb", tries=2)
         positions = await self._cart_positions()
         if positions > 1 or (positions == 0 and count is not None and count > self.qty):
-            return self.result("error", f"Warenkorb enthält {max(positions, count or 0)} Artikel – abgebrochen, bitte leeren")
-        if positions == 0 and count == 0:
-            return self.result("error", "Artikel ist nicht im Warenkorb angekommen")
+            return await self.failed(f"Warenkorb enthält {max(positions, count or 0)} Artikel – abgebrochen, bitte leeren")
+        if not await self._has_our_item():
+            return await self.failed("Artikel ist nicht im Warenkorb angekommen")
         body = await self._visible_texts()
-        name = (self.p.get("name") or "")[:25]
-        if name and name.lower() not in body.lower():
-            self.step("Hinweis: Produktname im Warenkorb nicht gefunden")
+        short = self._store_short()
+        if short and short.lower() not in body.lower():
+            return await self.failed(f"Im Warenkorb steht nicht der Markt „{self.store.name}“ – abgebrochen")
         actual = count or 1
         if self.qty > 1:
             await self._set_quantity()
             # neu laden: „N Artikel zur Abholung“ zählt bei OBI die Stück
-            actual = await self._cart_count(shot="warenkorb-menge") or await self._quantity_value() or 1
+            actual = await self._cart_count(shot="warenkorb-menge", tries=2) or await self._quantity_value()
+            if actual is None:
+                return await self.failed("Menge im Warenkorb nicht erkennbar – abgebrochen, bitte selbst reservieren")
             if actual > self.qty:
                 await self._remove_from_cart()
                 return self.result("error", f"Menge ließ sich nicht sicher setzen ({actual} statt {self.qty}) – abgebrochen")
@@ -653,7 +801,8 @@ class _Run:
                     self.step("Testlauf: Anmeldeseite erreicht, kein OBI-Konto hinterlegt")
                     await self._remove_from_cart()
                     return self.result("dry_run_login", "Testlauf bis zur Anmeldung – für den Rest OBI-Konto eintragen")
-                return self.result("error", "Login nötig, aber kein OBI-Konto in den Einstellungen hinterlegt")
+                return self.result("error", "Login nötig, aber kein OBI-Konto in den Einstellungen hinterlegt – "
+                                            "Artikel liegt im Warenkorb")
             await self._check_consents()
 
             # Sicherheitsstopp zuerst: sieht etwas nach Bezahlen aus, wird nichts geklickt
@@ -662,9 +811,7 @@ class _Run:
                 if await buttons.nth(i).is_visible():
                     label = (await buttons.nth(i).inner_text()).strip()
                     await self.shot("stopp-zahlung")
-                    if self.dry_run:
-                        await self._remove_from_cart()
-                    return self.result("error", f"Abbruch: Schritt „{label}“ sieht nach Bezahlen aus")
+                    return await self.failed(f"Abbruch: Schritt „{label}“ sieht nach Bezahlen aus")
 
             final = self.page.get_by_role("button", name=FINAL_RESERVE)
             if await final.count() and await final.first.is_visible():
@@ -674,6 +821,7 @@ class _Run:
                     await self._remove_from_cart()
                     return self.result("dry_run_ok", f"Testlauf bis zum letzten Klick ({qty_text}{self.store.name})")
                 self.step("Letzter Klick: Reservierung absenden")
+                self.submitted = True  # ab jetzt nie „Fehler“ melden – es könnte reserviert sein
                 await final.first.click()
                 await self.shot("abgesendet")
                 # Live: erst „Deine Produkte werden zusammengestellt“, die Bestätigung kommt später
@@ -682,19 +830,18 @@ class _Run:
                     return self.result("reserved", f"Reserviert: {qty_text}{self.store.name}")
                 await self.shot("keine-bestaetigung")
                 # Gegenprobe: liegt der Artikel noch im Warenkorb, ist nichts reserviert worden
-                left = await self._cart_count(shot="warenkorb-danach")
+                left = await self._cart_count(shot="warenkorb-danach", tries=2)
                 if left:
-                    return self.result("error", f"Nicht reserviert – der Artikel liegt noch im Warenkorb ({left} Stück). "
-                                                "Bitte in der OBI-App selbst reservieren")
+                    # Absichtlich „unklar“: keine automatische zweite Reservierung
+                    return self.result("unclear", f"Vermutlich nicht reserviert – der Artikel liegt noch im Warenkorb "
+                                                  f"({left} Stück). Bitte in der OBI-App prüfen und selbst reservieren")
                 return self.result("unclear", "Abgesendet, aber keine Bestätigung erkannt – bitte in den "
                                               "E-Mails oder im OBI-Konto prüfen")
 
             label = await self._click_next()
             if label is None:
                 await self.shot(f"kein-weiter-{attempt}")
-                if self.dry_run:
-                    await self._remove_from_cart()
-                return self.result("error", "Nächster Schritt nicht gefunden (Kasse nach 30 s nicht geladen?)")
+                return await self.failed("Nächster Schritt nicht gefunden (Kasse nach 30 s nicht geladen?)")
             repeats = repeats + 1 if label == last_label else 0
             last_label = label
             if repeats:
@@ -703,13 +850,11 @@ class _Run:
                 hint = CHECKOUT_ERROR.search(await self._visible_texts())
                 if hint or repeats >= 2:
                     await self.shot(f"haengt-{attempt}")
-                    if self.dry_run:
-                        await self._remove_from_cart()
                     why = hint.group(0).strip()[:160] if hint else "Bildschirmfotos ansehen"
-                    return self.result("error", f"Kasse kommt bei „{label}“ nicht weiter: {why}")
+                    return await self.failed(f"Kasse kommt bei „{label}“ nicht weiter: {why}")
             self.step(f"Weiter: {label} (Schritt {attempt + 1})")
             await self.page.wait_for_load_state("domcontentloaded")
             await self.page.wait_for_timeout(2000)
             await self.shot(f"schritt-{attempt + 1}")
 
-        return self.result("error", "Zu viele Schritte – abgebrochen")
+        return await self.failed("Zu viele Schritte – abgebrochen")

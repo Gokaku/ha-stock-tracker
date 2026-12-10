@@ -86,15 +86,16 @@ Nutzt „Reservieren & Abholen“: kostenlos, bezahlt wird im Markt. OBI hält d
 6. Beim gewünschten Produkt den Schalter **Auto-Reservierung** einschalten.
 
 Leitplanken:
-* nur dieser eine Artikel; leitet die Produktseite auf einen anderen Artikel um, bricht es ab
-* nur der eine gewählte Markt, genau ein Versuch, höchstens 5 Stück
+* nur dieser eine Artikel; leitet die Produktseite auf einen anderen Artikel um, bricht es ab. Im Warenkorb muss der Artikel mit seiner Nummer verlinkt sein
+* nur der eine gewählte Markt, genau ein Versuch, höchstens 5 Stück. Steht im Warenkorb ein anderer Markt, bricht es ab
+* nur Märkte mit bekannter Entfernung im Umkreis
 * Abbruch, wenn der Markt „Reservieren & Abholen“ nicht anbietet
-* Abbruch, wenn der Warenkorb vorher nicht leer ist
+* Abbruch, wenn der Warenkorb vorher nicht leer ist oder sich nicht lesen lässt
 * Abbruch, wenn mehr Stück im Warenkorb landen als gewünscht
 * Abbruch bei allem, was nach Bezahlen aussieht („Jetzt kaufen und reservieren“, „Zur Kasse“, „Zahlart“ …)
-* maximal eine echte Reservierung pro Produkt; auch ein unklares Ergebnis zählt, dann kommt ein Push zum Prüfen
-* nur Pflicht-Häkchen (AGB, Datenschutz), nie Newsletter oder Werbung
-* nach einem Testlauf wird der Warenkorb wieder geleert
+* maximal eine echte Reservierung pro Produkt. Alles nach dem Klick auf „Jetzt reservieren“ ohne klare Bestätigung gilt als „unklar“ und zählt ebenfalls: Es kommt ein lauter Push zum Prüfen, aber keine zweite automatische Reservierung. Danach unter ⓘ **Reserviert-Markierung löschen**, wenn nichts reserviert wurde
+* nur Pflicht-Häkchen (AGB, Reservierungs- oder Nutzungsbedingungen), nie Newsletter, Werbung oder Einwilligungen
+* nach einem Testlauf und bei jedem Abbruch vor dem Absenden nimmt das Add-on seinen Artikel wieder aus dem Warenkorb, nie andere Artikel
 
 **Stand der Prüfung (Dezember 2026):**
 
@@ -129,6 +130,10 @@ Geprüft im Dezember 2026, live auf obi.de ohne Konto, mit einem günstigen Arti
 ## Datenschutz
 
 Alle Einstellungen, die Datenbank, Belege, Bildschirmfotos und das Browser-Profil liegen ausschließlich im Datenordner des Add-ons auf deinem Gerät. Das Add-on sendet nichts an Dritte außer den Abrufen bei OBI und den Meldungen an deine Home-Assistant-Instanz. Die Entfernungen berechnet es lokal.
+
+Der Browser für Reservierung und Warenkorb lädt nur Seiten von obi.de. Werbung, Tracking und andere fremde Skripte blockiert das Add-on. Er bekommt auch keine Zugangsschlüssel des Add-ons (z. B. den Home-Assistant-Token). Auf Bildschirmfotos sind E-Mail- und Passwortfelder geschwärzt.
+
+Bildschirmfotos der Reservierungen (Kasse und Konto, also z. B. Name und Telefonnummer) bleiben 30 Tage, höchstens die letzten 20 Läufe. Beim Entfernen eines Produkts werden seine Fotos mit gelöscht. Fotos und Browser-Profil (Anmeldung bei OBI) landen in Home-Assistant-Backups. Wer das nicht möchte, schließt das Add-on vom Backup aus oder löscht die Fotos vorher.
 
 Die Lage der Postleitzahlen stammt von [GeoNames](https://www.geonames.org) (Lizenz [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)) und liegt dem Add-on bei.
 

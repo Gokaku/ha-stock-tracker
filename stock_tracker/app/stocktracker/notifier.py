@@ -29,6 +29,14 @@ def android_push_payload(
     return {"title": title, "message": message, "data": data}
 
 
+_MD_SPECIAL = re.compile(r"([\\`*_{}\[\]()<>#+!|~])")
+
+
+def md_escape(text: str) -> str:
+    """Markdown-Sonderzeichen entschärfen (kein Link, kein Bild, kein HTML)."""
+    return _MD_SPECIAL.sub(r"\\\1", str(text))
+
+
 class Notifier:
     def __init__(self, session: Any, notify_service: str):
         self._session = session
@@ -74,10 +82,11 @@ class Notifier:
             if ok:
                 return True
         # Fallback: Benachrichtigung in Home Assistant selbst
-        text = f"{message}\n\n{url}" if url else message
+        # Home Assistant zeigt den Text als Markdown: Produktnamen von OBI dürfen keine Links bauen
+        text = md_escape(message) + (f"\n\n{url}" if url else "")
         return await self._post(
             "/services/persistent_notification/create",
-            {"title": title, "message": text, "notification_id": tag},
+            {"title": md_escape(title), "message": text, "notification_id": tag},
         )
 
     async def set_state(self, entity_id: str, state: str, attributes: dict[str, Any]) -> bool:

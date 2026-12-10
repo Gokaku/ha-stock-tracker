@@ -51,7 +51,7 @@ def test_parse_stock():
     rows = [{"storeId": "240", "availableQuantity": 180}, {"storeId": "999", "availableQuantity": 0},
             {"storeId": "x;y", "availableQuantity": 1}, {"storeId": "1", "availableQuantity": True},
             {"storeId": "2", "availableQuantity": -3}, "kaputt"]
-    assert parse_stock(rows) == {"240": 180, "999": 0, "2": 0}
+    assert parse_stock(rows) == {"240": 180, "999": 0, "002": 0}  # dreistellig wie in der Marktliste
     assert parse_stock({"message": "Array exceeds maximum allowed length of 10."}) == {}
 
 
@@ -264,3 +264,80 @@ async def test_store_list_block_is_passed_on(tmp_path):
                  ListClient(error=FetchError("x", 403, blocked=True)), FakeNotifier(), tmp_path, reserver=None)
     with pytest.raises(FetchError):
         await tr.ensure_store_list()
+
+
+# ------------------------------------------------------------ Lücken in der Abfrage (Review Dez. 2026)
+
+
+async def test_failed_batch_does_not_mean_sold_out(senv):
+    """Ein Paket mit HTTP 500 darf „verfügbar“ nicht auf „ausverkauft“ kippen (sonst zweiter Alarm)."""
+    from stocktracker.models import FetchError
+    tr, db, client, notifier, reserver, pid = senv
+    far = far_store(tr.nearby_stores())
+    client.stock = {far["id"]: 3}
+    await tr.check_markets()
+    assert db.status(pid)["market_available"] == 1
+    pushes = len(notifier.pushes)
+
+    orig = client.stock_by_stores
+
+    async def failing(article, ids):
+        if far["id"] in ids:
+            raise FetchError("Marktbestand antwortet mit HTTP 500", 500)
+        return await orig(article, ids)
+
+    client.stock_by_stores = failing
+    await tr.check_markets()
+    assert db.status(pid)["market_available"] == 1           # Stand behalten
+    assert "unvollständig" in (db.status(pid)["last_error"] or "")
+    client.stock_by_stores = orig
+    tr._last_alarm.clear()                                     # als wären 10 Min. vergangen
+    await tr.check_markets()
+    assert len(notifier.pushes) == pushes and len(reserver.calls) == 1  # kein zweiter Alarm
+
+
+async def test_sold_out_is_applied_after_repeated_gaps(senv):
+    """Bleibt die Abfrage dauerhaft lückenhaft, wird „ausverkauft“ nach ein paar Runden doch übernommen."""
+    from stocktracker.models import FetchError
+    from stocktracker.tracker import MAX_HELD_ROUNDS
+    tr, db, client, notifier, reserver, pid = senv
+    far = far_store(tr.nearby_stores())
+    client.stock = {far["id"]: 3}
+    await tr.check_markets()
+    client.stock = {}
+    orig = client.stock_by_stores
+
+    async def failing(article, ids):
+        if far["id"] in ids:
+            raise FetchError("HTTP 500", 500)
+        return await orig(article, ids)
+
+    client.stock_by_stores = failing
+    for _ in range(MAX_HELD_ROUNDS):
+        await tr.check_markets()
+    assert db.status(pid)["market_available"] == 0
+
+
+async def test_real_sold_out_is_confirmed_and_applied(senv):
+    tr, db, client, notifier, reserver, pid = senv
+    far = far_store(tr.nearby_stores())
+    client.stock = {far["id"]: 3}
+    await tr.check_markets()
+    client.stock = {}
+    await tr.check_markets()
+    assert db.status(pid)["market_available"] == 0
+
+
+async def test_block_stops_other_batches(senv):
+    """Erkennt die andere Schleife eine Sperre, gehen keine weiteren Pakete mehr raus."""
+    from datetime import datetime, timedelta, timezone
+    tr, db, client, notifier, reserver, pid = senv
+    orig = client.stock_by_stores
+
+    async def blocking(article, ids):
+        tr.blocked_until = datetime.now(timezone.utc) + timedelta(minutes=30)
+        return await orig(article, ids)
+
+    client.stock_by_stores = blocking
+    await tr.check_markets()
+    assert len(client.batches) == 1

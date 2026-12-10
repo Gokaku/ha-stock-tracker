@@ -1,5 +1,43 @@
 # Changelog
 
+## 0.7.5
+
+Großes Review (Reservierung, Tracker, Sicherheit) mit drei unabhängigen Prüfungen.
+
+**Reservierung**
+- Nach dem Klick auf „Jetzt reservieren“ meldet das Add-on nie mehr „Fehler“, sondern „unklar“, auch bei Zeitlimit oder Absturz. Ein „Fehler“ hätte eine zweite Reservierung erlaubt. Liegt der Artikel danach noch im Warenkorb, heißt es „Vermutlich nicht reserviert – bitte prüfen“ mit lautem Push.
+- Warenkorb nicht lesbar heißt jetzt Abbruch, vorher galt er als leer
+- Im Warenkorb muss der Artikel mit seiner Nummer verlinkt sein (`/p/<Nummer>/…`, live geprüft). Empfehlungen zählen nicht. Steht dort ein anderer Markt als gewählt, bricht das Add-on ab.
+- „In den Warenkorb“ über den Knopf der Kaufbox (live geprüft), nicht irgendeinen Knopf auf der Seite
+- Aufräumen entfernt nur den eigenen Artikel, nie andere. Es läuft nach jedem Testlauf und bei jedem Abbruch vor dem Absenden, auch bei echten Läufen. Sonst würde ein liegengebliebener Artikel den nächsten Versuch blockieren.
+- Pflicht-Häkchen nur noch für AGB, Reservierungs- oder Nutzungsbedingungen. „Datenschutz“ allein reicht nicht mehr, denn dahinter steckt oft eine Werbe-Einwilligung.
+- Anmeldung nur über ein Formular mit „Anmelden“-Knopf, kein Abschicken per Enter in unbekannten Formularen
+- Zeitlimit pro Lauf 6 statt 4 Minuten (Pi und langsame Bestätigung)
+- Online-Warenkorb: „liegt schon drin“ wird an der Artikelnummer erkannt, nicht mehr am Namensanfang
+
+**Tracker**
+- Scheitert eine Teilabfrage des Marktbestands (HTTP 500, Zeitüberschreitung), wird „verfügbar“ nicht mehr zu „ausverkauft“. Vorher gab es danach einen zweiten lauten Alarm und eine zweite Auto-Reservierung. „Ausverkauft“ wird erst nach einer Gegenprobe übernommen.
+- Märkte ohne bekannte Entfernung lösen keinen Alarm und keine Reservierung mehr aus (vorher zählten sie als „im Umkreis“)
+- Tag/Nacht: „00:00–24:00“ bedeutet jetzt ganztags Tag, vorher war es ganztags Nacht
+- Ein Produkt, das während einer Prüfung gelöscht wird, bricht die Runde nicht mehr ab
+- Ist die Suche gestört, wird trotzdem die Produktseite geprüft
+- Erkennt eine Schleife eine Sperre, stellt die andere ihre Abfragen sofort ein
+- Fällt der Preis unter den Wunschpreis, während der Artikel verfügbar bleibt, kommt jetzt der Alarm
+- „Tracker blind“ auch bei internen Fehlern. Die Prüfschleifen laufen auch dann weiter, wenn etwa die Datenbank klemmt.
+- Märkte-Sensor zählt nur reservierbare Märkte mit bekannter Entfernung. Marktnummern sind einheitlich dreistellig. „0.8 km“ wird als 0,8 km gelesen.
+
+**Sicherheit und Datenschutz**
+- Der Browser lädt nur noch obi.de: keine Werbung, kein Tracking, weniger Angriffsfläche. Live geprüft: Warenkorb und Kasse funktionieren so.
+- Der Browser bekommt keine Umgebungsvariablen des Add-ons, also auch nicht den Home-Assistant-Token
+- E-Mail- und Passwortfelder sind auf Bildschirmfotos geschwärzt. Zugangsdaten werden aus Meldungen und Protokoll entfernt.
+- Marktnummern aus OBIs Antworten werden geprüft (keine Pfade wie `../` in Ordnernamen)
+- Oberfläche nur noch über den Ingress-Proxy erreichbar, nicht über 127.0.0.1 (Schutz vor DNS-Rebinding)
+- Unendliche oder unsinnige Zahlen von OBI (Preis, Entfernung) werden verworfen
+- Produktnamen in Home-Assistant-Benachrichtigungen können keine Links mehr einschleusen (Markdown wird entschärft)
+- Bildschirmfotos: höchstens 20 Läufe und 30 Tage, beim Entfernen eines Produkts mit gelöscht
+- Foto-Ansicht ohne Ordner gibt 404 statt Serverfehler
+- Testdaten: die Kontakt-E-Mail eines Herstellers aus OBIs Produktdaten durch einen Platzhalter ersetzt
+
 ## 0.7.4
 
 - **Nach „Jetzt reservieren“ nicht zu früh aufhören.** Erste echte Reservierung mit Konto (Blumenerde): Der Ablauf kam bis „Jetzt reservieren“, OBI zeigte danach „Deine Produkte werden zusammengestellt“. Das Add-on hat den Browser nach 3 Sekunden geschlossen, und der Artikel blieb im Warenkorb, ohne Reservierung. Jetzt wartet es bis zu 45 Sekunden auf die Bestätigung. Als Bestätigung zählt nur eine Seite ohne den „Jetzt reservieren“-Knopf.

@@ -143,3 +143,31 @@ async def test_real_reservation_needs_login(tmp_path):
         assert r.status == 400 and "Bestand" in (await r.json())["error"]
     finally:
         await c.close()
+
+
+async def test_shots_without_folder_and_delete_cleans_up(tmp_path):
+    s = Settings(postal_code="12345")
+    db = Storage(tmp_path / "w.db")
+    tr = Tracker(s, db, FakeClient(), FakeNotifier(), tmp_path)
+    pid = db.add_product(article="8620890", search_query="portasplit")
+    folder = tmp_path / "reservations" / "20261210-010000_8620890_240"
+    folder.mkdir(parents=True)
+    (folder / "01-x.png").write_bytes(b"x")
+    db.add_reservation(product_id=pid, article="8620890", store_id="240", store_name="M", dry_run=1,
+                       result="dry_run_ok", message="", shots_dir=str(folder))
+    db.add_reservation(product_id=None, article="-", store_id="-", store_name="Anmeldung", dry_run=1,
+                       result="error", message="", shots_dir=None)
+    c = TestClient(TestServer(create_app(tr)))
+    await c.start_server()
+    try:
+        rid_none = max(r["id"] for r in db.reservations())
+        assert (await c.get(f"/api/reservations/{rid_none}/shots/01-x.png")).status == 404  # kein 500
+        assert (await c.delete(f"/api/products/{pid}", json={})).status == 200
+        assert not folder.exists()
+    finally:
+        await c.close()
+
+
+async def test_loopback_is_not_ingress(monkeypatch):
+    from stocktracker.web import INGRESS_IPS
+    assert INGRESS_IPS == {"172.30.32.2"}

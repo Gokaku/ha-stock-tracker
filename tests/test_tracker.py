@@ -560,3 +560,87 @@ async def test_online_cart_needs_switch_and_login(env):
     await tr.check_online()
     await asyncio.gather(*tr._reserve_tasks)
     assert not getattr(reserver, "carts", [])
+
+
+# ------------------------------------------------------------ Review Dez. 2026
+
+
+async def test_store_with_unknown_distance_never_alarms(env):
+    """Markt ohne bekannte Entfernung (PLZ fehlt in den Daten) darf weder Alarm noch Reservierung auslösen."""
+    tr, db, client, notifier, reserver, pid = env
+    tr.s.extra_postal_codes = ["00001"]
+    tr.s.radius_km = 10
+    tr.s.auto_stores = False
+
+    async def store_stock(article, plz):
+        if plz == "12345":
+            return StoreObservation(article, [StoreStock("045", "Heim", 0, 3.0)]), "{}"
+        return StoreObservation(article, [StoreStock("300", "Fern", 5, 400.0)]), "{}"
+
+    client.store_stock = store_stock
+    await tr.check_markets()
+    assert db.status(pid)["market_available"] == 0 and notifier.pushes == []
+    assert notifier.states["sensor.stock_tracker_obi_8620890_maerkte"] == "0"
+
+
+async def test_product_deleted_during_check(env):
+    tr, db, client, notifier, reserver, pid = env
+    other = db.add_product(article="1234567", search_query="portasplit")
+    client.tiles = [obs(OnlineState.NICHT_BESTELLBAR)]
+    orig = client.search
+
+    async def search(q):
+        db.delete_product(pid)
+        return await orig(q)
+
+    client.search = search
+    await tr.check_online()                      # kein IntegrityError, Rest läuft weiter
+    assert db.product(pid) is None and db.product(other)
+
+
+async def test_search_error_falls_back_to_product_page(env):
+    tr, db, client, notifier, reserver, pid = env
+
+    async def broken(q):
+        raise FetchError("Suche antwortet mit HTTP 500", 500)
+
+    client.search = broken
+    client.pdp = OnlineObservation("8620890", OnlineState.NICHT_BESTELLBAR, source="pdp-nuxt", evidence="x")
+    await tr.check_online()
+    assert db.status(pid)["online_state"] == "nicht_bestellbar"
+
+
+async def test_price_drop_below_limit_alarms(env):
+    tr, db, client, notifier, reserver, pid = env
+    db.update_product(pid, max_price=900)
+    client.tiles = [obs(OnlineState.BESTELLBAR, price=999.0)]
+    await tr.check_online()
+    assert notifier.pushes == []                 # zu teuer
+    client.tiles = [obs(OnlineState.BESTELLBAR, price=899.0)]
+    await tr.check_online()
+    assert len(notifier.pushes) == 1 and "899" in notifier.pushes[0][1]
+
+
+def test_day_window_edge_cases():
+    from datetime import time
+    assert Settings(day_start="00:00", day_end="24:00").is_day(time(12))
+    assert Settings(day_start="07:00", day_end="07:00").is_day(time(3))
+    s = Settings(day_start="06:00", day_end="24:00")
+    assert s.is_day(time(23, 59)) and not s.is_day(time(5, 59))
+    s = Settings(day_start="22:00", day_end="06:00")
+    assert s.is_day(time(23)) and not s.is_day(time(12))
+
+
+async def test_loop_survives_error_in_error_handler(env, monkeypatch):
+    tr, db, client, notifier, reserver, pid = env
+
+    async def broken():
+        raise RuntimeError("kaputt")
+
+    def broken_event(*a, **k):
+        raise RuntimeError("Datenbank voll")
+
+    monkeypatch.setattr(tr, "check_online", broken)
+    monkeypatch.setattr(tr.db, "add_event", broken_event)
+    await tr._online_round()                     # darf nicht werfen
+    assert tr.online_errors == 1

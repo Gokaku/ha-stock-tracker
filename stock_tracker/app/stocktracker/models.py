@@ -70,16 +70,20 @@ class StoreObservation:
     stores: list[StoreStock] = field(default_factory=list)
     ok: bool = True
     evidence: str = ""
+    complete: bool = True  # False: einzelne Abfragen fehlgeschlagen – fehlende Märkte heißen nicht „0 Stück“
 
-    def within(self, radius_km: float) -> list[StoreStock]:
-        """Märkte im Umkreis. Ohne Entfernungsangabe zählt der Markt mit."""
+    def within(self, radius_km: float, include_unknown: bool = False) -> list[StoreStock]:
+        """Märkte im Umkreis. Ohne bekannte Entfernung nur zur Anzeige (include_unknown), nie für Alarm
+        oder Reservierung – sonst könnte ein weit entfernter Markt reserviert werden."""
         return [
-            s for s in self.stores if s.distance_km is None or s.distance_km <= radius_km
+            s for s in self.stores
+            if (s.distance_km is not None and s.distance_km <= radius_km)
+            or (include_unknown and s.distance_km is None)
         ]
 
     def available_within(self, radius_km: float) -> list[StoreStock]:
         stores = [s for s in self.within(radius_km) if s.available]
-        return sorted(stores, key=lambda s: (s.distance_km is None, s.distance_km or 0))
+        return sorted(stores, key=lambda s: s.distance_km or 0)
 
 
 class FetchError(Exception):

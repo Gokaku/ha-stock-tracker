@@ -27,6 +27,7 @@ MIN_ONLINE_GAP = 20.0                     # „Jetzt prüfen“ darf OBI nicht i
 MIN_MARKET_GAP = 60.0
 MAX_STOCK_QUERIES = 12   # höchstens 12 × 10 Märkte pro Produkt und Durchlauf (nächste zuerst)
 CART_URL = "https://www.obi.de/buy/cart"
+MAX_HELD_ROUNDS = 3  # so oft „ausverkauft“ bei unvollständiger Abfrage zurückhalten
 
 
 # ----------------------------------------------------------- reine Logik (getestet)
@@ -54,6 +55,19 @@ def euro(value: float) -> str:
 
 def online_available(state: str | None) -> bool:
     return state == OnlineState.BESTELLBAR.value
+
+
+def price_dropped_below(limit: float | None, before: float | None, now: float | None) -> bool:
+    """Preis lag über dem Wunschpreis und liegt jetzt darunter (sonst gäbe es nie einen Alarm)."""
+    return bool(limit and before and now and before > limit >= now)
+
+
+def best_price(stores: list | None) -> float | None:
+    """Preis im nächsten Markt mit Bestand (aus dem gespeicherten Stand)."""
+    for s in stores or []:
+        if s.get("qty", 0) > 0 and s.get("km") is not None and s.get("price"):
+            return s["price"]
+    return None
 
 
 def slug(text: str) -> str:
@@ -113,6 +127,7 @@ class Tracker:
         self._wake_market = asyncio.Event()
         self._last_alarm: dict[tuple[int, str], datetime] = {}
         self._reserving: set[int] = set()
+        self._held: dict[int, int] = {}  # Runden, in denen „ausverkauft“ wegen Lücken nicht übernommen wurde
         self._carting: set[int] = set()
         self.store_dir = StoreDirectory(data_dir / "stores.json")
         self.query_pause = (1.0, 3.0)
@@ -182,23 +197,48 @@ class Tracker:
             await self._wait_if_blocked()
             self._last_online_run = asyncio.get_running_loop().time()
             try:
-                await self.check_online()
-                self.online_errors = 0
-                await self.on_unblocked()
-            except FetchError as err:
-                if err.blocked:
-                    await self.on_blocked(err)
-                    continue
-                self.online_errors += 1
-                _LOG.warning("Online-Prüfung fehlgeschlagen (%s): %s", self.online_errors, err)
-                self.db.add_event(None, "error", "Online-Prüfung fehlgeschlagen", {"error": str(err)})
-                await self._update_blind_all(error=str(err))
-            except Exception:  # noqa: BLE001
-                self.online_errors += 1
-                _LOG.exception("Unerwarteter Fehler in der Online-Prüfung")
+                await self._online_round()
+            except Exception:  # noqa: BLE001 – die Schleife darf nie enden (z. B. Datenbank voll)
+                _LOG.exception("Fehler bei der Fehlerbehandlung der Online-Prüfung")
             delay = next_delay(self.s, datetime.now(), self.online_errors)
             self.next_online = datetime.now(timezone.utc) + timedelta(seconds=delay)
             await self._sleep_or_wake(self._wake, delay, self._last_online_run, MIN_ONLINE_GAP)
+
+    async def _online_round(self) -> None:
+        try:
+            await self.check_online()
+            self.online_errors = 0
+            await self.on_unblocked()
+        except FetchError as err:
+            if err.blocked:
+                await self.on_blocked(err)
+                return
+            self.online_errors += 1
+            _LOG.warning("Online-Prüfung fehlgeschlagen (%s): %s", self.online_errors, err)
+            self.db.add_event(None, "error", "Online-Prüfung fehlgeschlagen", {"error": str(err)})
+            await self._update_blind_all(error=str(err))
+        except Exception as err:  # noqa: BLE001
+            self.online_errors += 1
+            _LOG.exception("Unerwarteter Fehler in der Online-Prüfung")
+            # auch ein dauerhafter Programmfehler soll nach einer Weile „Tracker blind“ melden
+            await self._update_blind_all(error=f"interner Fehler: {type(err).__name__}")
+
+    async def _market_round(self) -> None:
+        try:
+            await self.check_markets()
+            self.market_errors = 0
+            # Marktliste erst nach der Prüfung laden, damit die erste Prüfung nicht wartet
+            await self.ensure_store_list()
+        except FetchError as err:
+            if err.blocked:
+                await self.on_blocked(err)
+                return
+            self.market_errors += 1
+            _LOG.warning("Marktbestand fehlgeschlagen (%s): %s", self.market_errors, err)
+            self.db.add_event(None, "error", "Marktbestand fehlgeschlagen", {"error": str(err)})
+        except Exception:  # noqa: BLE001
+            self.market_errors += 1
+            _LOG.exception("Unerwarteter Fehler beim Marktbestand")
 
     async def _market_loop(self) -> None:
         await asyncio.sleep(5)
@@ -207,20 +247,9 @@ class Tracker:
             if self.s.market_stock_enabled and self.s.postal_code:
                 self._last_market_run = asyncio.get_running_loop().time()
                 try:
-                    await self.check_markets()
-                    self.market_errors = 0
-                    # Marktliste erst nach der Prüfung laden, damit die erste Prüfung nicht wartet
-                    await self.ensure_store_list()
-                except FetchError as err:
-                    if err.blocked:
-                        await self.on_blocked(err)
-                        continue
-                    self.market_errors += 1
-                    _LOG.warning("Marktbestand fehlgeschlagen (%s): %s", self.market_errors, err)
-                    self.db.add_event(None, "error", "Marktbestand fehlgeschlagen", {"error": str(err)})
-                except Exception:  # noqa: BLE001
-                    self.market_errors += 1
-                    _LOG.exception("Unerwarteter Fehler beim Marktbestand")
+                    await self._market_round()
+                except Exception:  # noqa: BLE001 – die Schleife darf nie enden
+                    _LOG.exception("Fehler bei der Fehlerbehandlung des Marktbestands")
             delay = next_delay(self.s, datetime.now(), self.market_errors, market=True)
             self.next_market = datetime.now(timezone.utc) + timedelta(seconds=delay)
             await self._sleep_or_wake(self._wake_market, delay, self._last_market_run, MIN_MARKET_GAP)
@@ -233,11 +262,21 @@ class Tracker:
         for p in products:
             by_query.setdefault((p.get("search_query") or "").strip(), []).append(p)
         for query, group in by_query.items():
+            if self.is_blocked():  # die andere Schleife hat eine Sperre erkannt: nichts mehr abfragen
+                break
             tiles: dict[str, OnlineObservation] = {}
             html = ""
             if query:
-                tiles, html = await self.client.search(query)
+                try:
+                    tiles, html = await self.client.search(query)
+                except FetchError as err:
+                    if err.blocked:
+                        raise
+                    # Suche gestört: Produktseite trotzdem versuchen
+                    _LOG.warning("Suche „%s“: %s – weiter mit der Produktseite", query, err)
             for p in group:
+                if self.is_blocked():
+                    break
                 # Nur die exakte Artikelnummer zählt – andere Angebote in derselben Suche
                 # (z. B. die kleinere „Cool“-Variante eines Marktplatz-Händlers) werden ignoriert.
                 obs = tiles.get(p["article"])
@@ -280,6 +319,8 @@ class Tracker:
 
     async def _apply_online(self, p: dict, prev: dict, obs: OnlineObservation, raw: str) -> None:
         pid = p["id"]
+        if self.db.product(pid) is None:  # während der Prüfung gelöscht
+            return
         if obs.state == OnlineState.UNBEKANNT and prev.get("online_state") not in (None, OnlineState.UNBEKANNT.value):
             # Kein Signal ist kein Zustandswechsel: letzten bekannten Zustand behalten, sonst
             # gäbe es bei „bestellbar → unbekannt → bestellbar“ einen zweiten Alarm.
@@ -314,6 +355,10 @@ class Tracker:
             self._snapshot(p["article"], f"online-{obs.state.value}", raw, "html")
             if obs.state == OnlineState.BESTELLBAR:
                 await self._alarm_online(self.db.product(pid) or p, obs)
+        elif obs.state == OnlineState.BESTELLBAR and price_dropped_below(p.get("max_price"), prev.get("price"), obs.price):
+            # Weiter bestellbar, aber jetzt unter dem Wunschpreis: jetzt alarmieren
+            self.db.add_event(pid, "online", "Preis unter Wunschpreis gefallen", {"price": obs.price})
+            await self._alarm_online(self.db.product(pid) or p, obs)
 
         if obs.state == OnlineState.UNBEKANNT:
             await self._update_blind(pid, p, reason=obs.evidence)
@@ -392,12 +437,21 @@ class Tracker:
             return home, raw
         merged = {s.store_id: s for s in home.stores}
         raws: dict[str, str] = {home_plz: raw}
+        complete = True
         nearby = self.nearby_stores()
+        by_id = {s["id"]: s for s in nearby}
+        for s in merged.values():  # Heim-Märkte ohne Entfernungsangabe: aus der Marktliste ergänzen
+            if s.distance_km is None and s.store_id in by_id:
+                s.distance_km = by_id[s.store_id]["km"]
         if nearby:
             rest = [s for s in nearby if s["id"] not in merged]
             batches = [rest[i:i + MAX_STORES_PER_STOCK_QUERY]
                        for i in range(0, len(rest), MAX_STORES_PER_STOCK_QUERY)][:MAX_STOCK_QUERIES]
+            home_offline = not home.stores  # Heim-Abfrage: HTTP 404/503 = Artikel offline
             for n, batch in enumerate(batches, 1):
+                if self.is_blocked():
+                    complete = False
+                    break
                 await asyncio.sleep(random.uniform(*self.query_pause))  # Abrufe nicht bündeln
                 try:
                     qty, raws[f"maerkte-{n}"] = await self.client.stock_by_stores(article, [s["id"] for s in batch])
@@ -405,24 +459,39 @@ class Tracker:
                     if err.blocked:
                         raise
                     _LOG.warning("Marktbestand Paket %s: %s", n, err)
+                    complete = False
                     continue
                 if qty is None:  # Artikel offline – die übrigen Pakete sagen dasselbe
+                    if not home_offline:
+                        # Heim-Abfrage lieferte Märkte, dieses Paket nicht: Störung, nicht „0 Stück“
+                        _LOG.warning("Marktbestand Paket %s: Artikel offline, Heim-Abfrage aber nicht", n)
+                        complete = False
                     break
                 for s in batch:
-                    merged[s["id"]] = StoreStock(s["id"], s["name"], qty.get(s["id"], 0), s["km"],
+                    if s["id"] not in qty:
+                        complete = False  # Markt fehlt in der Antwort: Bestand unbekannt, nicht 0
+                        continue
+                    merged[s["id"]] = StoreStock(s["id"], s["name"], qty[s["id"]], s["km"],
                                                  reservable=s["reservable"], postal_code=s["plz"] or None)
         else:
-            await self._merge_extra_codes(article, codes, merged, raws)
+            complete = await self._merge_extra_codes(article, codes, merged, raws)
         return (
-            StoreObservation(article, list(merged.values()), ok=True,
-                             evidence=f"{len(merged)} Märkte aus {len(raws)} Abfragen"),
+            StoreObservation(article, list(merged.values()), ok=True, complete=complete,
+                             evidence=f"{len(merged)} Märkte aus {len(raws)} Abfragen"
+                                      + ("" if complete else " (unvollständig)")),
             json.dumps(raws, ensure_ascii=False)[:500_000],
         )
 
-    async def _merge_extra_codes(self, article: str, codes: list[str], merged: dict, raws: dict) -> None:
-        """Ersatzweg ohne Marktliste: Märkte rund um selbst eingetragene zusätzliche PLZ."""
+    async def _merge_extra_codes(self, article: str, codes: list[str], merged: dict, raws: dict) -> bool:
+        """Ersatzweg ohne Marktliste: Märkte rund um selbst eingetragene zusätzliche PLZ.
+
+        Gibt zurück, ob alle Abfragen geklappt haben.
+        """
         home_plz = codes[0]
+        complete = True
         for plz in codes[1:]:
+            if self.is_blocked():
+                return False
             await asyncio.sleep(random.uniform(*self.query_pause))
             try:
                 obs, raws[plz] = await self.client.store_stock(article, plz)
@@ -430,6 +499,7 @@ class Tracker:
                 if err.blocked:
                     raise
                 _LOG.warning("Marktbestand für PLZ %s: %s", plz, err)
+                complete = False
                 continue
             for s in obs.stores:
                 if s.store_id in merged:
@@ -445,6 +515,7 @@ class Tracker:
                 else:
                     s.ref_postal_code, s.ref_km, s.distance_km = plz, s.distance_km, None
                 merged[s.store_id] = s
+        return complete
 
     def nearby_stores(self) -> list[dict]:
         """Märkte im Umkreis laut Marktliste (leer, wenn ausgeschaltet oder Liste fehlt)."""
@@ -470,7 +541,11 @@ class Tracker:
     async def check_markets(self) -> None:
         products = self.db.products(active_only=True)
         for p in products:
+            if self.is_blocked():
+                return
             obs, raw = await self._market_obs(p["article"])
+            if self.db.product(p["id"]) is None:  # während der Abfrage gelöscht
+                continue
             if not obs.ok:
                 self.db.save_status(p["id"], last_market_check=now_iso(), last_error=obs.evidence)
                 continue
@@ -480,6 +555,23 @@ class Tracker:
                 await asyncio.sleep(self.s.confirm_delay_seconds)
                 obs, raw = await self._market_obs(p["article"])
                 available = obs.available_within(self.s.radius_km) if obs.ok else []
+            elif not available and prev.get("market_available"):
+                # Gegenprobe auch vor „ausverkauft“: ein kurzer Aussetzer darf keinen zweiten Alarm
+                # (und keine zweite Reservierung) auslösen
+                if obs.complete:
+                    await asyncio.sleep(self.s.confirm_delay_seconds)
+                    obs, raw = await self._market_obs(p["article"])
+                    available = obs.available_within(self.s.radius_km) if obs.ok else []
+                if not obs.ok or (not available and not obs.complete):
+                    held = self._held.get(p["id"], 0) + 1
+                    self._held[p["id"]] = held
+                    if held < MAX_HELD_ROUNDS or not obs.ok:
+                        self.db.save_status(p["id"], last_market_check=now_iso(),
+                                            last_error=f"Marktbestand unvollständig ({obs.evidence}) – Stand behalten")
+                        continue
+            self._held.pop(p["id"], None)
+            if self.db.product(p["id"]) is None:
+                continue
             await self._apply_market(p, prev, obs, available, raw)
             await asyncio.sleep(random.uniform(1.0, 3.0))  # Abrufe nicht bündeln
 
@@ -491,11 +583,12 @@ class Tracker:
         changed = bool(prev.get("market_available")) != now_avail
         stores = [
             {"id": s.store_id, "name": s.name, "qty": s.quantity, "km": s.distance_km, "price": s.price,
-             "ref_plz": s.ref_postal_code, "ref_km": s.ref_km}
-            for s in obs.within(self.s.radius_km)
+             "ref_plz": s.ref_postal_code, "ref_km": s.ref_km, "reservable": s.reservable}
+            for s in obs.within(self.s.radius_km, include_unknown=True)
         ]
         updates: dict[str, Any] = {
             "stores": stores, "market_available": int(now_avail), "last_market_check": now_iso(),
+            "last_error": None,
         }
         if changed:
             updates["market_since"] = now_iso()
@@ -512,6 +605,9 @@ class Tracker:
             self._snapshot(p["article"], f"market-{'ja' if now_avail else 'nein'}", raw, "json")
             if now_avail:
                 await self._alarm_market(self.db.product(pid) or p, available)
+        elif now_avail and price_dropped_below(p.get("max_price"), best_price(prev.get("stores")), available[0].price):
+            self.db.add_event(pid, "market", "Preis im Markt unter Wunschpreis gefallen", {"price": available[0].price})
+            await self._alarm_market(self.db.product(pid) or p, available)
         await self.publish(pid)
 
     async def _alarm_market(self, p: dict, available: list) -> None:
@@ -531,6 +627,7 @@ class Tracker:
         will_reserve = (
             self.s.auto_reserve_enabled and p.get("auto_reserve") and self.reserver is not None
             and (not p.get("reserved_at") or self.s.auto_reserve_dry_run)
+            and p["id"] not in self._reserving
         )
         msg = f"{best.name}{dist}: {best.quantity} Stück{more}."
         if price:
@@ -543,7 +640,7 @@ class Tracker:
         await self.notifier.push(f"{name} im Markt verfügbar!", msg, p.get("url"),
                                  critical=True, tag=f"stock-{p['article']}-markt")
         self.db.add_event(p["id"], "alarm", "Push: im Markt verfügbar", {"store": best.name})
-        if will_reserve and p["id"] not in self._reserving:
+        if will_reserve:
             task = asyncio.create_task(self.reserve(p, available, quantity=qty))
             self._reserve_tasks.add(task)
             task.add_done_callback(self._reserve_tasks.discard)
@@ -620,9 +717,12 @@ class Tracker:
 
     # ------------------------------------------------------- Tracker blind
     async def _update_blind_all(self, error: str) -> None:
-        for p in self.db.products(active_only=True):
-            self.db.save_status(p["id"], last_error=error)
-            await self._update_blind(p["id"], p, reason=error)
+        try:
+            for p in self.db.products(active_only=True):
+                self.db.save_status(p["id"], last_error=error)
+                await self._update_blind(p["id"], p, reason=error)
+        except Exception:  # noqa: BLE001 – Meldung darf die Schleife nie beenden
+            _LOG.exception("„Tracker blind“ konnte nicht aktualisiert werden")
 
     async def _update_blind(self, pid: int, p: dict, reason: str) -> None:
         since = self._blind_since.setdefault(pid, datetime.now(timezone.utc))
@@ -654,7 +754,8 @@ class Tracker:
         st = self.db.status(pid)
         key = f"stock_tracker_{slug(p['retailer'])}_{p['article']}"
         name = p.get("name") or p["article"]
-        stores_avail = [s for s in st.get("stores", []) if s.get("qty", 0) > 0]
+        stores_avail = [s for s in st.get("stores", []) if s.get("qty", 0) > 0 and s.get("km") is not None
+                        and s.get("reservable") is not False]
         online = st.get("online_state") or "unbekannt"
         available = online_available(online) or bool(st.get("market_available"))
         entities = [

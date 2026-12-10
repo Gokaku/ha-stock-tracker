@@ -57,11 +57,20 @@ class Settings:
         h, m = value.split(":")
         return time(int(h) % 24, int(m) % 60)
 
+    @staticmethod
+    def _minutes(value: str) -> int:
+        """„HH:MM“ in Minuten; „24:00“ = 1440 (Tagesende)."""
+        h, m = value.split(":")
+        return min(int(h) * 60 + int(m), 1440)
+
     def is_day(self, now: time) -> bool:
-        start, end = self._parse_time(self.day_start), self._parse_time(self.day_end)
+        start, end = self._minutes(self.day_start), self._minutes(self.day_end)
+        cur = now.hour * 60 + now.minute
+        if start % 1440 == end % 1440:
+            return True  # z. B. 00:00–24:00: immer Tag
         if start <= end:
-            return start <= now < end
-        return now >= start or now < end  # Zeitraum über Mitternacht
+            return start <= cur < end
+        return cur >= start or cur < end  # Zeitraum über Mitternacht
 
     def public_dict(self) -> dict:
         """Für die Oberfläche – ohne Zugangsdaten."""

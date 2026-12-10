@@ -18,6 +18,7 @@ Quellen (Stand Dezember 2026, gegen echtes OBI-HTML geprüft):
 from __future__ import annotations
 
 import json
+import math
 import logging
 import re
 from typing import Any
@@ -100,7 +101,8 @@ def parse_price(text: str) -> float | None:
     m = _PRICE_RE.search(text)
     if not m:
         return None
-    return float(m.group(1).replace(".", "").replace(",", "."))
+    value = float(m.group(1).replace(".", "").replace(",", "."))
+    return value if math.isfinite(value) and 0 < value < 1_000_000 else None
 
 
 # --------------------------------------------------------------------------- Suche
@@ -270,6 +272,8 @@ def parse_product_page(article: str, status: int, html: str) -> OnlineObservatio
         price = float(price) if price is not None else None
     except (TypeError, ValueError):
         price = None
+    if price is not None and not (math.isfinite(price) and 0 < price < 1_000_000):
+        price = None
 
     state = OnlineState.UNBEKANNT
     evidence = ""
@@ -319,20 +323,41 @@ def reserve_and_collect_available(html: str) -> bool | None:
 _DIST_RE = re.compile(r"([\d.,]+)\s*(km|m)\b", re.I)
 
 
+def _finite(value: Any, lo: float, hi: float) -> float | None:
+    """Zahl aus OBIs Antwort nur, wenn endlich und plausibel (kein inf/NaN – das bricht JSON)."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    value = float(value)
+    return value if math.isfinite(value) and lo <= value <= hi else None
+
+
+def _num_text(text: str) -> float:
+    """„1.234,5“ -> 1234.5, „0.8“ -> 0.8, „2,5“ -> 2.5"""
+    if "," in text:
+        text = text.replace(".", "").replace(",", ".")
+    return float(text)
+
+
 def _distance_km(store: dict[str, Any]) -> float | None:
     for key in ("pickupDistance", "distanceInKm", "distanceKm"):
-        if isinstance(store.get(key), (int, float)):
-            return float(store[key])
+        val = _finite(store.get(key), 0, 5000)
+        if val is not None:
+            return val
     for key in ("distanceText", "distance"):
         val = store.get(key)
-        if isinstance(val, (int, float)):
+        num = _finite(val, 0, 5_000_000)
+        if num is not None:
             # reine Zahl: über 1000 vermutlich Meter
-            return float(val) / 1000 if val > 1000 else float(val)
+            return num / 1000 if num > 1000 else num
         if isinstance(val, str):
             m = _DIST_RE.search(val)
             if m:
-                num = float(m.group(1).replace(".", "").replace(",", "."))
-                return num / 1000 if m.group(2).lower() == "m" else num
+                try:
+                    num = _num_text(m.group(1))
+                except ValueError:
+                    continue
+                km = num / 1000 if m.group(2).lower() == "m" else num
+                return km if math.isfinite(km) and km <= 5000 else None
     info = store.get("pickupInfo")
     if isinstance(info, dict):
         return _distance_km(info)
@@ -356,21 +381,25 @@ def parse_store_availability(article: str, data: Any) -> StoreObservation:
     for s in stores_raw:
         if not isinstance(s, dict):
             continue
+        store_id = str(s.get("pickupId", "")).strip().zfill(3)
+        if not _STORE_NO_RE.match(store_id):
+            continue  # Marktnummer wird u. a. für Ordnernamen genutzt: nur Ziffern
         qty = s.get("availableQuantity")
         try:
             qty = int(qty) if qty is not None else 0
         except (TypeError, ValueError):
             qty = 0
+        qty = max(0, min(qty, 100_000))
         reservable = s.get("reservable")
-        price = s.get("price")
+        price = _finite(s.get("price"), 0.01, 1_000_000)
         stores.append(
             StoreStock(
-                store_id=str(s.get("pickupId", "")).zfill(3),
+                store_id=store_id,
                 name=str(s.get("pickupName") or s.get("pickupId") or "?"),
                 quantity=qty,
                 distance_km=_distance_km(s),
                 reservable=reservable if isinstance(reservable, bool) else None,
-                price=float(price) if isinstance(price, (int, float)) and price > 0 else None,
+                price=price,
                 postal_code=_store_plz(s),
             )
         )
@@ -389,6 +418,8 @@ def parse_store_list(data: Any) -> list[dict[str, Any]]:
         if not isinstance(s, dict):
             continue
         number = str(s.get("storeNumber") or "").strip()
+        if number.isdigit():
+            number = number.zfill(3)
         lat, lon = s.get("lat"), s.get("lon")
         if (not _STORE_NO_RE.match(number) or not isinstance(lat, (int, float))
                 or not isinstance(lon, (int, float)) or s.get("isActive") is False):
@@ -412,6 +443,8 @@ def parse_stock(data: Any) -> dict[str, int]:
         if not isinstance(row, dict):
             continue
         sid = str(row.get("storeId") or "").strip()
+        if sid.isdigit():
+            sid = sid.zfill(3)  # wie in der Marktliste („003“)
         qty = row.get("availableQuantity")
         if _STORE_NO_RE.match(sid) and isinstance(qty, (int, float)) and not isinstance(qty, bool):
             out[sid] = max(0, int(qty))

@@ -10,4 +10,4 @@
 | `obi_access_blocked_404.html` | Echte OBI-Sperrseite („Access blocked“, Fehlercode OBI-WAF-HOSTING) bei Abruf aus einem Rechenzentrum |
 | `obi_store_list_nrw.json` | Echte OBI-Marktliste (`/api/disc/store/locator/country/de`, Dez. 2026), gekürzt auf die 71 Märkte bis 130 km um Köln und auf Nummer, Name, Adresse, Koordinaten und Reservierbarkeit |
 
-Alle Seiten wurden anonym abgerufen und enthalten keine persönlichen Daten.
+Alle Seiten wurden anonym abgerufen. Persönliche Angaben, die OBI in Produktdaten mitliefert (z. B. die Kontakt-E-Mail eines Herstellers), sind durch Platzhalter wie `kontakt@example.org` ersetzt.

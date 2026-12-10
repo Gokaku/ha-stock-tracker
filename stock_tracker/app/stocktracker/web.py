@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -18,7 +19,9 @@ from .models import StoreStock
 from .tracker import Tracker, effective_price, wanted_quantity
 
 STATIC = Path(__file__).parent / "static"
-INGRESS_IPS = {"172.30.32.2", "127.0.0.1", "::1"}
+# Nur der Ingress-Proxy des Supervisors. Bewusst nicht 127.0.0.1: sonst könnte eine Seite im
+# eingebauten Browser (DNS-Rebinding) die Oberfläche erreichen.
+INGRESS_IPS = {"172.30.32.2"}
 
 
 CSP = (
@@ -174,7 +177,11 @@ def create_app(tracker: Tracker) -> web.Application:
         return web.json_response({"ok": True})
 
     async def delete_product(request: web.Request) -> web.Response:
-        db.delete_product(int(request.match_info["pid"]))
+        root = (tracker.data_dir / "reservations").resolve()
+        for folder in db.delete_product(int(request.match_info["pid"])):
+            path = Path(folder).resolve()
+            if path.parent == root and path.is_dir():  # nur Ordner direkt unter reservations/
+                shutil.rmtree(path, ignore_errors=True)
         return web.json_response({"ok": True})
 
     async def check(_: web.Request) -> web.Response:
@@ -230,6 +237,8 @@ def create_app(tracker: Tracker) -> web.Application:
         if not res or not res.get("shots_dir"):
             raise web.HTTPNotFound()
         folder = Path(res["shots_dir"])
+        if not folder.resolve().is_relative_to(tracker.data_dir.resolve()):
+            raise web.HTTPNotFound()
         files = sorted(f.name for f in folder.glob("*.png")) if folder.exists() else []
         return web.json_response({"files": files})
 
@@ -238,8 +247,11 @@ def create_app(tracker: Tracker) -> web.Application:
         name = request.match_info["name"]
         if not res or not re.fullmatch(r"[\w.-]+\.png", name):
             raise web.HTTPNotFound()
+        if not res.get("shots_dir"):
+            raise web.HTTPNotFound()
         path = Path(res["shots_dir"]) / name
-        if not path.exists():
+        root = tracker.data_dir.resolve()
+        if not path.resolve().is_relative_to(root) or not path.is_file():
             raise web.HTTPNotFound()
         return web.FileResponse(path)
 
