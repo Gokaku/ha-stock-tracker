@@ -215,7 +215,7 @@
           <span class="chip on">Online nachts: alle ${s.night_interval_seconds < 120 ? s.night_interval_seconds + " s" : Math.round(s.night_interval_seconds / 60) + " Min."}</span>
           <span class="chip ${s.market_stock_enabled ? "on" : ""}">Marktbestand ${s.market_stock_enabled ? `alle ${Math.round(s.market_interval_seconds / 60)} Min. · ${s.radius_km} km` : "aus"}</span>
           ${s.market_stock_enabled && s.auto_stores ? `<span class="chip ${data.store_dir.stores_in_radius ? "on" : ""}">${data.store_dir.loaded_at ? (data.store_dir.home_known ? `${data.store_dir.stores_in_radius} Märkte im Umkreis` : "PLZ unbekannt – nur Heim-PLZ") : "Marktliste wird geladen"}</span>` : ""}
-          ${s.market_stock_enabled && s.nationwide ? `<span class="chip ${data.nationwide ? "on" : ""}">${data.nationwide ? `Ganz Deutschland: ${data.store_dir.stores_total} Märkte, komplett alle ${s.nationwide_interval_minutes} Min.${s.nationwide_reserve ? "" : " (nur Alarm)"}` : "Ganz Deutschland: wartet auf Marktliste"}</span>` : ""}
+          ${s.market_stock_enabled && s.nationwide ? `<span class="chip ${data.nationwide ? "on" : ""}">${data.nationwide ? `Ganz Deutschland: ${data.store_dir.stores_total} Märkte, komplett alle ${s.nationwide_interval_minutes} Min. (nachts ${2 * s.nationwide_interval_minutes})${s.nationwide_reserve ? "" : " (nur Alarm)"}` : "Ganz Deutschland: wartet auf Marktliste"}</span>` : ""}
           ${data.login_ok_at ? `<span class="chip on">OBI angemeldet (geprüft ${esc(ago(data.login_ok_at))})</span>` : ""}
           <span class="chip ${s.proxy_set ? "on" : ""}">${s.proxy_set ? "über Proxy" : "direkt, ohne Proxy"}</span>
           <span class="chip on">Pause bei Sperre: ${s.block_pause_minutes} Min.</span>

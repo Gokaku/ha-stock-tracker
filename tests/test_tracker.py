@@ -150,9 +150,12 @@ async def test_online_alarm_only_on_confirmed_change(env):
     await tr.check_online()
     assert len(notifier.pushes) == 1
 
-    # wieder weg -> Verfügbarkeitsfenster wird gemessen
+    # wieder weg -> erst nach Bestätigung durch die nächste Runde übernommen
     client.tiles = [obs(OnlineState.NICHT_BESTELLBAR)]
     await tr.check_online()
+    assert db.status(pid)["online_state"] == "bestellbar"
+    await tr.check_online()
+    assert db.status(pid)["online_state"] == "nicht_bestellbar"
     windows = db.availability_windows(pid, "online")
     assert len(windows) == 1 and windows[0]["minutes"] is not None
 
@@ -370,7 +373,8 @@ async def test_unknown_keeps_last_state_and_no_second_alarm(env):
 
 async def test_flapping_alarm_cooldown(env):
     tr, db, client, notifier, _, pid = env
-    for state in (OnlineState.BESTELLBAR, OnlineState.NICHT_BESTELLBAR, OnlineState.BESTELLBAR):
+    for state in (OnlineState.BESTELLBAR, OnlineState.NICHT_BESTELLBAR, OnlineState.NICHT_BESTELLBAR,
+                  OnlineState.BESTELLBAR):
         client.tiles = [obs(state)]
         await tr.check_online()
     assert len(notifier.pushes) == 1
@@ -699,6 +703,8 @@ async def test_activation_notice_after_long_offline(env):
     db.save_status(pid, online_state="seite_offline", online_since="2026-12-01T00:00:00+00:00")
     client.tiles = [obs(OnlineState.NICHT_BESTELLBAR)]
     await tr.check_online()
+    assert notifier.pushes == []                 # eine Seite allein reicht nicht (Suche kennt kein „offline“)
+    await tr.check_online()
     assert len(notifier.pushes) == 1 and "wieder online" in notifier.pushes[0][0]
     assert notifier.pushes[0][3] is False                       # leise
     assert "8620890" in tr._activated and tr._wake_market.is_set()
@@ -724,3 +730,59 @@ async def test_login_refresh(env):
     await tr.refresh_login()
     await tr.refresh_login()
     assert len(notifier.pushes) == 1 and "Anmeldung" in notifier.pushes[0][0]  # nur einmal melden
+
+
+async def test_search_and_product_page_disagreeing_do_not_flap(env):
+    """Produktseite 503, Suche zeigt „nicht bestellbar“: Zustand bleibt, keine Ereignisflut, kein Push."""
+    tr, db, client, notifier, reserver, pid = env
+    tr.online_modes = ("search", "pdp")
+    db.save_status(pid, online_state="seite_offline", online_since="2026-12-01T00:00:00+00:00")
+    client.tiles = [obs(OnlineState.NICHT_BESTELLBAR)]
+    for _ in range(10):
+        await tr.check_online()
+    assert db.status(pid)["online_state"] == "seite_offline"
+    assert notifier.pushes == []
+    assert not [e for e in db.events(pid) if e["kind"] == "online"]
+
+
+async def test_stale_search_does_not_flap_bestellbar(env):
+    tr, db, client, notifier, reserver, pid = env
+    tr.online_modes = ("search", "pdp")
+    client.pdp = OnlineObservation("8620890", OnlineState.BESTELLBAR, price=899.99, source="pdp-json")
+    client.tiles = [obs(OnlineState.NICHT_BESTELLBAR)]     # Suche hinkt hinterher
+    for _ in range(20):
+        await tr.check_online()
+    assert len([x for x in notifier.pushes if x[3]]) == 1      # genau ein lauter Alarm
+    assert len([e for e in db.events(pid) if e["kind"] == "online"]) == 1
+
+
+async def test_unreadable_confirmation_means_no_alarm(env):
+    tr, db, client, notifier, reserver, pid = env
+    client.tiles = [obs(OnlineState.NICHT_BESTELLBAR)]
+    await tr.check_online()
+    client.pdp = OnlineObservation("8620890", OnlineState.UNBEKANNT, source="pdp-json", evidence="kaputt")
+    client.tiles = [obs(OnlineState.BESTELLBAR), {}]           # Gegenprobe: Kachel fehlt
+    await tr.check_online()
+    assert notifier.pushes == [] and db.status(pid)["online_state"] == "nicht_bestellbar"
+
+
+async def test_login_refresh_stops_after_failures(env):
+    tr, db, client, notifier, reserver, pid = env
+    tr.s.obi_email, tr.s.obi_password, tr.s.auto_reserve_enabled = "a@example.org", "pw-1234", True
+    reserver.login_result = {"result": "error", "message": "Passwort falsch", "shots_dir": None}
+    for _ in range(5):
+        await tr.refresh_login()
+    assert reserver.logins == 2                                  # danach Pause bis zum Neustart
+    reserver.login_result = {"result": "login_ok", "message": "ok", "shots_dir": None}
+    await tr.login_test()                                        # manuell geklappt: wieder an
+    await tr.refresh_login()
+    assert reserver.logins == 4 and tr.login_ok_at is not None
+
+
+async def test_login_refresh_stops_at_once_when_locked(env):
+    tr, db, client, notifier, reserver, pid = env
+    tr.s.obi_email, tr.s.obi_password, tr.s.auto_reserve_enabled = "a@example.org", "pw-1234", True
+    reserver.login_result = {"result": "error", "message": "Zu viele Versuche", "shots_dir": None}
+    for _ in range(3):
+        await tr.refresh_login()
+    assert reserver.logins == 1

@@ -40,7 +40,7 @@ configuration:
     description: Nachts doppelt so lange. Ist der Artikel bei OBI offline, kostet eine Runde nur eine Abfrage.
   confirm_delay_seconds:
     name: Markt-Bestätigung nach (s)
-    description: Vor einem Markt-Alarm werden die gemeldeten Märkte nach dieser Zeit noch einmal geprüft. Online wird sofort über die andere Seite gegengeprüft.
+    description: Vor einem Markt-Alarm werden die gemeldeten Märkte nach dieser Zeit noch einmal geprüft. Online prüft das Add-on nach 3 Sekunden dieselbe Seite noch einmal.
   blind_alert_minutes:
     name: Warnung "Tracker blind" nach (min)
   block_pause_minutes:

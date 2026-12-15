@@ -515,3 +515,23 @@ def test_secrets_are_scrubbed(tmp_path):
     res = run_.scrub({"message": "Fehler bei test@example.org mit geheim", "steps": ["geheim"]})
     assert "test@example.org" not in res["message"] and "geheim" not in res["message"]
     assert res["steps"] == ["***"]
+
+
+def test_login_runs_do_not_push_out_reservation_photos(tmp_path):
+    from stocktracker.reserver import KEEP_LOGIN_RUNS, KEEP_SHOT_RUNS, Reserver
+    r = Reserver(Settings(), tmp_path)
+    for i in range(KEEP_SHOT_RUNS):
+        (r.shots_root / f"20261201-{i:06d}_8620890_240").mkdir()
+    for i in range(KEEP_LOGIN_RUNS + 3):
+        (r.shots_root / f"20261202-{i:06d}_login_-").mkdir()
+    r._prune_shots()
+    names = [d.name for d in r.shots_root.iterdir()]
+    assert len([n for n in names if "_login_" not in n]) == KEEP_SHOT_RUNS
+    assert len([n for n in names if "_login_" in n]) == KEEP_LOGIN_RUNS
+
+
+def test_credentials_scrubbed_in_any_case(tmp_path):
+    from stocktracker.reserver import Reserver, _Run
+    r = Reserver(Settings(obi_email="a@example.org", obi_password="pw-1234"), tmp_path)
+    run = _Run(r, {"article": "1"}, StoreStock("1", "x", 0), True, tmp_path)
+    assert run.scrub_text("Konto A@Example.ORG / PW-1234 unbekannt") == "Konto *** / *** unbekannt"

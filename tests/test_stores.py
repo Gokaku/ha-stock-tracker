@@ -432,9 +432,140 @@ async def test_activation_checks_all_of_germany_at_once(nenv):
     tr, db, client, notifier, reserver, pid = nenv
     client.home_offline = True
     await tr._market_obs("8620890")
+    tr._offline["8620890"] -= timedelta(minutes=31)  # lange offline
     client.home_offline = False
     await tr._market_obs("8620890")              # gerade wieder aktiv
     assert {s["id"] for s in tr.far_stores()} <= queried(client)
+    # höchstens einmal pro Stunde
+    client.home_offline = True
+    await tr._market_obs("8620890")
+    tr._offline["8620890"] -= timedelta(minutes=31)
+    client.home_offline = False
+    client.batches.clear()
+    await tr._market_obs("8620890")
+    assert len(client.batches) < 10
+
+
+async def test_short_503_does_not_start_full_sweep(nenv):
+    tr, db, client, notifier, reserver, pid = nenv
+    await tr._market_obs("8620890")
+    normal = len(client.batches)
+    for _ in range(4):                            # 503 und 200 im Wechsel
+        client.home_offline = True
+        await tr._market_obs("8620890")
+        client.home_offline = False
+        client.batches.clear()
+        await tr._market_obs("8620890")
+        assert len(client.batches) <= normal + 1
+
+
+async def test_near_stock_after_far_stock_alarms_and_reserves(nenv):
+    tr, db, client, notifier, reserver, pid = nenv
+    tr.s.nationwide_reserve = False
+    far = max(tr.far_stores(), key=lambda s: s["km"])
+    client.stock = {far["id"]: 2}
+    for _ in range(10):
+        await tr.check_markets()
+        if db.status(pid)["market_available"]:
+            break
+    for t in list(tr._reserve_tasks):
+        await t
+    assert reserver.calls == []                   # weit weg: nur Alarm
+    n = len(notifier.pushes)
+    near = tr.nearby_stores()[-1]                 # im Umkreis, nicht aus der Heim-Abfrage
+    client.stock[near["id"]] = 1
+    await tr.check_markets()
+    alarms = [x for x in notifier.pushes[n:] if "im Markt verfügbar" in x[0]]
+    assert len(alarms) == 1 and near["name"] in alarms[0][1] and alarms[0][3] is True
+    for t in list(tr._reserve_tasks):
+        await t
+    assert reserver.calls and reserver.calls[0][1] == near["id"]
+    assert any("Jetzt auch im Umkreis" in e["title"] for e in db.events(pid))
+    await tr.check_markets()                       # bleibt: kein weiterer Alarm
+    assert len([x for x in notifier.pushes[n:] if "im Markt verfügbar" in x[0]]) == 1
+
+
+async def test_single_zero_of_far_store_does_not_flip_state(nenv):
+    tr, db, client, notifier, reserver, pid = nenv
+    far = max(tr.far_stores(), key=lambda s: s["km"])
+    client.stock = {far["id"]: 2}
+    for _ in range(10):
+        await tr.check_markets()
+        if db.status(pid)["market_available"]:
+            break
+    orig = client.stock_by_stores
+    glitch = {"left": 1}
+
+    async def once_zero(article, ids):
+        qty, raw = await orig(article, ids)
+        if far["id"] in ids and glitch["left"]:
+            glitch["left"] -= 1
+            qty[far["id"]] = 0
+        return qty, raw
+
+    client.stock_by_stores = once_zero
+    await tr.check_markets()
+    assert db.status(pid)["market_available"] == 1       # Gegenprobe fragt den Fundort noch einmal
+    assert far["id"] in tr._far_stock["8620890"]
+    events = [e for e in db.events(pid) if e["title"].startswith("In keinem Markt")]
+    assert events == []
+
+
+async def test_rejected_stock_is_not_saved(nenv):
+    tr, db, client, notifier, reserver, pid = nenv
+    near = tr.nearby_stores()[-1]
+    client.stock = {near["id"]: 1}
+    orig = client.stock_by_stores
+
+    async def vanish(article, ids):
+        qty, raw = await orig(article, ids)
+        client.stock = {}                                 # bei der Gegenprobe schon weg
+        return qty, raw
+
+    client.stock_by_stores = vanish
+    await tr.check_markets()
+    st = db.status(pid)
+    assert st["market_available"] == 0
+    assert not any((s.get("qty") or 0) > 0 for s in st["stores"])
+    assert notifier.pushes == [] or not any("im Markt" in x[0] for x in notifier.pushes)
+
+
+async def test_tiny_radius_still_scans_germany(nenv):
+    tr, db, client, notifier, reserver, pid = nenv
+    tr.s.radius_km = 1
+    assert tr.nearby_stores() == []
+    target = max(tr.far_stores(), key=lambda s: s["km"])
+    client.stock = {target["id"]: 1}
+    for _ in range(12):
+        await tr.check_markets()
+        if db.status(pid)["market_available"]:
+            break
+    assert db.status(pid)["market_available"] == 1
+
+
+async def test_known_far_stores_cost_at_most_one_extra_query(nenv):
+    tr, db, client, notifier, reserver, pid = nenv
+    client.stock = {s["id"]: 1 for s in tr.far_stores()}  # überall Bestand
+    for _ in range(12):
+        await tr._market_obs("8620890")
+    client.batches.clear()
+    await tr._market_obs("8620890")
+    near_batches = -(-len([s for s in tr.nearby_stores() if s["id"] not in tr._home_ids["8620890"]]) // 10)
+    import math
+    far_batches = math.ceil(len(tr.far_stores()) / 10)
+    per_round = max(1, math.ceil(far_batches * 180 / 1200))
+    assert len(client.batches) <= near_batches + per_round + 1
+
+
+async def test_bulk_quantity_does_not_drive_far_for_two(nenv):
+    tr, db, client, notifier, reserver, pid = nenv
+    from stocktracker.tracker import pick_store
+    near = StoreStock("1", "Nah", 1, 4.0)
+    far = StoreStock("2", "Weit", 3, 400.0)
+    mid = StoreStock("3", "Mittel", 2, 25.0)
+    assert pick_store([near, far], 2, 30) == (near, 1)
+    assert pick_store([near, mid, far], 2, 30) == (mid, 2)
+    assert pick_store([near, far], 2) == (far, 2)          # ohne Grenze wie bisher
 
 
 async def test_confirmation_rechecks_only_reported_stores(nenv):
