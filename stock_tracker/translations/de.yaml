@@ -14,6 +14,15 @@ configuration:
   radius_km:
     name: Umkreis (km)
     description: Nur Märkte in diesem Umkreis um die Heim-PLZ zählen (Luftlinie).
+  nationwide:
+    name: Ganz Deutschland
+    description: Prüft zusätzlich alle OBI-Märkte außerhalb des Umkreises – verteilt auf die Runden, sodass ganz Deutschland im eingestellten Abstand einmal durch ist. Wird der Artikel bei OBI wieder aktiv, sofort komplett. Märkte mit Bestand werden jede Runde mitgeprüft.
+  nationwide_interval_minutes:
+    name: Ganz Deutschland komplett alle (min)
+    description: Kleiner = mehr Abfragen. Unter 15 Minuten steigt das Risiko einer Sperre.
+  nationwide_reserve:
+    name: Auch weit weg reservieren
+    description: Auto-Reservierung auch in Märkten außerhalb des Umkreises (nächster Markt mit Bestand). Aus = dort nur Alarm.
   market_stock_enabled:
     name: Marktbestand prüfen
     description: Nutzt OBIs Verfügbarkeitsabfrage, die laut robots.txt für Bots gesperrt ist. Abschaltbar.
@@ -22,14 +31,16 @@ configuration:
   day_end:
     name: Tag endet
   day_interval_seconds:
-    name: Intervall tagsüber (s)
+    name: Online-Prüfung tagsüber alle (s)
+    description: Abwechselnd Suchseite und Produktseite – für OBI ist jede Seite also nur halb so oft dran. Empfohlen 30.
   night_interval_seconds:
-    name: Intervall nachts (s)
+    name: Online-Prüfung nachts alle (s)
   market_interval_seconds:
-    name: Intervall Marktbestand (s)
+    name: Märkte im Umkreis alle (s)
+    description: Nachts doppelt so lange. Ist der Artikel bei OBI offline, kostet eine Runde nur eine Abfrage.
   confirm_delay_seconds:
-    name: Bestätigungsabfrage nach (s)
-    description: Vor jedem Alarm wird nach dieser Zeit noch einmal geprüft.
+    name: Markt-Bestätigung nach (s)
+    description: Vor einem Markt-Alarm werden die gemeldeten Märkte nach dieser Zeit noch einmal geprüft. Online wird sofort über die andere Seite gegengeprüft.
   blind_alert_minutes:
     name: Warnung "Tracker blind" nach (min)
   block_pause_minutes:

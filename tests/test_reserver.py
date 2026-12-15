@@ -196,7 +196,7 @@ def shop(variant: str) -> web.Application:
 
 
 async def run(tmp_path: Path, variant: str, dry_run: bool, quantity: int = 1,
-              settings: Settings | None = None, login_test: bool = False, cart: bool = False) -> tuple[dict, dict]:
+              settings: Settings | None = None, login_test: bool | str = False, cart: bool = False) -> tuple[dict, dict]:
     from stocktracker.reserver import Reserver
 
     os.environ["STOCKTRACKER_CHROMIUM"] = CHROMIUM
@@ -207,7 +207,7 @@ async def run(tmp_path: Path, variant: str, dry_run: bool, quantity: int = 1,
         base = str(server.make_url("")).rstrip("/")
         r = Reserver(settings or Settings(), tmp_path, base_url=base)
         if login_test:
-            return await r.login_test(), app[STATE_KEY]
+            return await r.login_test(keep_shots=login_test != "quiet"), app[STATE_KEY]
         product = {"article": "1", "name": "Midea PortaSplit", "url": f"{base}/p/1/x"}
         if cart:
             return await r.prepare_cart(product, quantity=quantity), app[STATE_KEY]
@@ -311,6 +311,13 @@ async def test_login_test(tmp_path):
     res, state = await run(tmp_path, "ok", dry_run=True, settings=Settings(**CREDS), login_test=True)
     assert res["result"] == "login_ok", res
     assert state["logged_in"] and state["cart"] == 0
+
+
+async def test_login_refresh_keeps_no_photos(tmp_path):
+    """Regelmäßiges Auffrischen soll die Fotos echter Reservierungen nicht verdrängen."""
+    res, state = await run(tmp_path, "ok", dry_run=True, settings=Settings(**CREDS), login_test="quiet")
+    assert res["result"] == "login_ok" and res["shots_dir"] is None, res
+    assert not any((tmp_path / "reservations").iterdir())
 
 
 async def test_login_test_wrong_password(tmp_path):

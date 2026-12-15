@@ -163,9 +163,21 @@ class Reserver:
         return await self._guarded(product, StoreStock("online", "Online-Warenkorb", 0), False,
                                    max(1, min(int(quantity), 5)), mode="cart")
 
-    async def login_test(self) -> dict[str, Any]:
-        """Nur anmelden (nichts in den Warenkorb). Die Anmeldung bleibt im Browserprofil gespeichert."""
-        return await self._guarded({"article": "login"}, StoreStock("-", "Anmeldung", 0), True, 1, mode="login")
+    async def login_test(self, keep_shots: bool = True) -> dict[str, Any]:
+        """Nur anmelden (nichts in den Warenkorb). Die Anmeldung bleibt im Browserprofil gespeichert.
+
+        ``keep_shots=False`` (regelmäßiges Auffrischen): Fotos nur bei Fehlern behalten, damit sie
+        nicht die Fotos echter Reservierungen verdrängen.
+        """
+        res = await self._guarded({"article": "login"}, StoreStock("-", "Anmeldung", 0), True, 1, mode="login")
+        if not keep_shots and res.get("result") == "login_ok" and res.get("shots_dir"):
+            import shutil
+
+            folder = Path(res["shots_dir"])
+            if folder.resolve().parent == self.shots_root.resolve():
+                shutil.rmtree(folder, ignore_errors=True)
+            res["shots_dir"] = None
+        return res
 
     def _prune_shots(self) -> None:
         """Nur die letzten Läufe behalten (Ordnernamen beginnen mit Datum und Uhrzeit)."""

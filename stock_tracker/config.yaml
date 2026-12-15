@@ -1,5 +1,5 @@
 name: Stock Tracker
-version: "0.7.5"
+version: "0.8.0"
 slug: stock_tracker
 description: Überwacht Online- und Marktverfügbarkeit (zuerst OBI), meldet per Push und reserviert auf Wunsch automatisch.
 url: https://github.com/Gokaku/ha-stock-tracker
@@ -20,12 +20,15 @@ options:
   extra_postal_codes: []
   auto_stores: true
   radius_km: 100
+  nationwide: true
+  nationwide_interval_minutes: 20
+  nationwide_reserve: true
   market_stock_enabled: true
   day_start: "07:00"
   day_end: "22:00"
-  day_interval_seconds: 60
-  night_interval_seconds: 600
-  market_interval_seconds: 300
+  day_interval_seconds: 30
+  night_interval_seconds: 120
+  market_interval_seconds: 180
   confirm_delay_seconds: 15
   blind_alert_minutes: 60
   block_pause_minutes: 60
@@ -43,10 +46,13 @@ schema:
     - match(^\d{5}$)
   auto_stores: bool
   radius_km: int(1,300)
+  nationwide: bool
+  nationwide_interval_minutes: int(10,240)
+  nationwide_reserve: bool
   market_stock_enabled: bool
   day_start: match(^\d{2}:\d{2}$)
   day_end: match(^\d{2}:\d{2}$)
-  day_interval_seconds: int(30,3600)
+  day_interval_seconds: int(20,3600)
   night_interval_seconds: int(60,7200)
   market_interval_seconds: int(60,3600)
   confirm_delay_seconds: int(0,120)

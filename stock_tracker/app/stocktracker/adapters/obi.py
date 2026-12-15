@@ -543,7 +543,7 @@ class ObiClient:
             raise FetchError(f"Marktbestand gesperrt? (HTTP {status})", status, blocked=True)
         if status in (404, 503):
             # Beobachtet bei deaktivierten Artikeln (z. B. Produktseite ebenfalls 503)
-            return StoreObservation(article=article, stores=[], ok=True,
+            return StoreObservation(article=article, stores=[], ok=True, offline=True,
                                     evidence=f"HTTP {status} – Artikel offline"), text
         if status != 200:
             raise FetchError(f"Marktbestand antwortet mit HTTP {status}", status)
