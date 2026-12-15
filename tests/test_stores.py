@@ -601,3 +601,108 @@ async def test_confirmation_rejects_vanished_stock(nenv):
     client.stock_by_stores = vanish
     await tr.check_markets()
     assert db.status(pid)["market_available"] == 0 and notifier.pushes == []
+
+
+async def _until_available(tr, db, pid):
+    for _ in range(12):
+        await tr.check_markets()
+        if db.status(pid)["market_available"]:
+            return
+    raise AssertionError("nie verfügbar")
+
+
+def _loud(notifier):
+    return [x for x in notifier.pushes if "im Markt verfügbar" in x[0]]
+
+
+async def test_near_alarm_not_repeated_after_store_left_out_once(nenv):
+    tr, db, client, notifier, reserver, pid = nenv
+    tr.s.nationwide_reserve = False
+    far = max(tr.far_stores(), key=lambda s: s["km"])
+    client.stock = {far["id"]: 2}
+    await _until_available(tr, db, pid)
+    near = tr.nearby_stores()[-1]
+    client.stock[near["id"]] = 1
+    await tr.check_markets()
+    n = len(_loud(notifier))
+    orig = client.stock_by_stores
+
+    async def omit(article, ids):                 # OBI lässt den Markt einmal weg
+        qty, raw = await orig(article, ids)
+        qty.pop(near["id"], None)
+        return qty, raw
+
+    client.stock_by_stores = omit
+    await tr.check_markets()
+    client.stock_by_stores = orig
+    tr._last_alarm.clear()
+    await tr.check_markets()
+    assert len(_loud(notifier)) == n
+
+
+async def test_near_recheck_glitch_keeps_confirmed_far_stock(nenv):
+    tr, db, client, notifier, reserver, pid = nenv
+    tr.s.nationwide_reserve = False
+    far = max(tr.far_stores(), key=lambda s: s["km"])
+    client.stock = {far["id"]: 2}
+    await _until_available(tr, db, pid)
+    n = len(_loud(notifier))
+    near = tr.nearby_stores()[-1]
+    client.stock[near["id"]] = 1
+    orig = client.stock_by_stores
+    calls = {"n": 0}
+
+    async def glitch(article, ids):
+        qty, raw = await orig(article, ids)
+        if ids == [near["id"]] and calls["n"] == 0:   # Gegenprobe nur für den Markt im Umkreis
+            calls["n"] += 1
+            return {}, raw
+        return qty, raw
+
+    client.stock_by_stores = glitch
+    await tr.check_markets()
+    assert calls["n"] == 1
+    assert db.status(pid)["market_available"] == 1
+    assert not any(e["title"].startswith("In keinem Markt") for e in db.events(pid))
+    client.stock_by_stores = orig
+    client.stock.pop(near["id"])
+    tr._last_alarm.clear()
+    await tr.check_markets()
+    assert len(_loud(notifier)) == n
+
+
+async def test_block_during_full_sweep_repeats_sweep(nenv):
+    tr, db, client, notifier, reserver, pid = nenv
+    client.home_offline = True
+    await tr._market_obs("8620890")
+    tr._offline["8620890"] -= timedelta(minutes=31)
+    client.home_offline = False
+    client.block_batch = 3
+    with pytest.raises(FetchError):
+        await tr._market_obs("8620890")
+    client.block_batch = None
+    client.batches.clear()
+    await tr._market_obs("8620890")
+    assert {s["id"] for s in tr.far_stores()} <= queried(client)
+
+
+async def test_far_store_left_out_by_obi_is_forgotten(nenv):
+    tr, db, client, notifier, reserver, pid = nenv
+    far = max(tr.far_stores(), key=lambda s: s["km"])
+    client.stock = {far["id"]: 2}
+    for _ in range(12):
+        await tr._market_obs("8620890")
+        if far["id"] in tr._far_stock.get("8620890", {}):
+            break
+    client.stock = {}
+    orig = client.stock_by_stores
+
+    async def omit(article, ids):
+        qty, raw = await orig(article, ids)
+        qty.pop(far["id"], None)
+        return qty, raw
+
+    client.stock_by_stores = omit
+    results = [await tr._market_obs("8620890") for _ in range(10)]
+    assert far["id"] not in tr._far_stock["8620890"]
+    assert results[-1][0].complete

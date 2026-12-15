@@ -165,6 +165,7 @@
                 <span class="r-val ${x.qty > 0 ? "" : "muted"}">${x.qty > 0 ? x.qty + " Stück" : "0"}</span>
               </div>`).join("") + (stores.length > 8 ? `<p class="empty">+ ${stores.length - 8} weitere Märkte</p>` : "")
               : `<p class="empty">${st.last_market_check ? "OBI meldet den Artikel gerade in keinem Markt – normal, solange er bei OBI offline ist. Sobald er auftaucht, kommt der Alarm." : "Noch keine Marktdaten."}</p>`}
+            ${data.nationwide ? `<p class="empty">Dazu ganz Deutschland: ${Math.max(0, data.store_dir.stores_total - data.store_dir.stores_in_radius)} weitere Märkte werden mitgeprüft und erscheinen hier nur, wenn sie Bestand haben.</p>` : ""}
           </div>
         </div>` : ""}
 

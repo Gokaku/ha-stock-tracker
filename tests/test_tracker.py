@@ -150,10 +150,8 @@ async def test_online_alarm_only_on_confirmed_change(env):
     await tr.check_online()
     assert len(notifier.pushes) == 1
 
-    # wieder weg -> erst nach Bestätigung durch die nächste Runde übernommen
+    # wieder weg (nur eine Quelle) -> sofort übernommen, Verfügbarkeitsfenster wird gemessen
     client.tiles = [obs(OnlineState.NICHT_BESTELLBAR)]
-    await tr.check_online()
-    assert db.status(pid)["online_state"] == "bestellbar"
     await tr.check_online()
     assert db.status(pid)["online_state"] == "nicht_bestellbar"
     windows = db.availability_windows(pid, "online")
@@ -373,8 +371,7 @@ async def test_unknown_keeps_last_state_and_no_second_alarm(env):
 
 async def test_flapping_alarm_cooldown(env):
     tr, db, client, notifier, _, pid = env
-    for state in (OnlineState.BESTELLBAR, OnlineState.NICHT_BESTELLBAR, OnlineState.NICHT_BESTELLBAR,
-                  OnlineState.BESTELLBAR):
+    for state in (OnlineState.BESTELLBAR, OnlineState.NICHT_BESTELLBAR, OnlineState.BESTELLBAR):
         client.tiles = [obs(state)]
         await tr.check_online()
     assert len(notifier.pushes) == 1
@@ -703,8 +700,6 @@ async def test_activation_notice_after_long_offline(env):
     db.save_status(pid, online_state="seite_offline", online_since="2026-12-01T00:00:00+00:00")
     client.tiles = [obs(OnlineState.NICHT_BESTELLBAR)]
     await tr.check_online()
-    assert notifier.pushes == []                 # eine Seite allein reicht nicht (Suche kennt kein „offline“)
-    await tr.check_online()
     assert len(notifier.pushes) == 1 and "wieder online" in notifier.pushes[0][0]
     assert notifier.pushes[0][3] is False                       # leise
     assert "8620890" in tr._activated and tr._wake_market.is_set()
@@ -786,3 +781,47 @@ async def test_login_refresh_stops_at_once_when_locked(env):
     for _ in range(3):
         await tr.refresh_login()
     assert reserver.logins == 1
+
+
+async def test_sold_out_and_offline_page_does_not_stick_on_bestellbar(env):
+    """Ausverkauft, Produktseite offline, Suche „nicht bestellbar“: Zustand geht runter, Nachschub alarmiert."""
+    tr, db, client, notifier, reserver, pid = env
+    tr.online_modes = ("search", "pdp")
+    client.pdp = OnlineObservation("8620890", OnlineState.BESTELLBAR, price=899.99, source="pdp-json")
+    client.tiles = [obs(OnlineState.BESTELLBAR)]
+    for _ in range(2):
+        await tr.check_online()
+    assert db.status(pid)["online_state"] == "bestellbar" and len(notifier.pushes) == 1
+    client.pdp = OnlineObservation("8620890", OnlineState.SEITE_OFFLINE, source="pdp-status", evidence="HTTP 503")
+    client.tiles = [obs(OnlineState.NICHT_BESTELLBAR)]
+    for _ in range(4):
+        await tr.check_online()
+    assert db.status(pid)["online_state"] == "seite_offline"
+    client.pdp = OnlineObservation("8620890", OnlineState.BESTELLBAR, price=899.99, source="pdp-json")
+    client.tiles = [obs(OnlineState.BESTELLBAR)]
+    tr._last_alarm.clear()
+    for _ in range(2):
+        await tr.check_online()
+    assert db.status(pid)["online_state"] == "bestellbar"
+    assert len([x for x in notifier.pushes if x[3]]) == 2      # Nachschub wieder laut gemeldet
+
+
+async def test_unreadable_rounds_do_not_block_state_change(env):
+    tr, db, client, notifier, reserver, pid = env
+    tr.online_modes = ("search", "pdp")
+    db.save_status(pid, online_state="bestellbar", online_since="2026-12-01T00:00:00+00:00")
+    client.pdp = OnlineObservation("8620890", OnlineState.NICHT_BESTELLBAR, price=899.99, source="pdp-json")
+    client.tiles = [{}]                                         # Suche: Kachel fehlt -> Produktseite
+    for _ in range(2):
+        await tr.check_online()
+    assert db.status(pid)["online_state"] == "nicht_bestellbar"
+
+
+async def test_after_restart_search_alone_does_not_end_offline(env):
+    tr, db, client, notifier, reserver, pid = env
+    tr.online_modes = ("search", "pdp")
+    tr._online_rounds = -1                                      # erste Runde: Suche
+    db.save_status(pid, online_state="seite_offline", online_since="2026-12-01T00:00:00+00:00")
+    client.tiles = [obs(OnlineState.NICHT_BESTELLBAR)]
+    await tr.check_online()
+    assert db.status(pid)["online_state"] == "seite_offline" and notifier.pushes == []

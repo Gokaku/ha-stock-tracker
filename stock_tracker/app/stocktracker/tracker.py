@@ -7,6 +7,7 @@ import logging
 import math
 import random
 import re
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable
@@ -27,8 +28,10 @@ ALARM_COOLDOWN = timedelta(minutes=10)   # kein zweiter lauter Alarm für dassel
 MIN_ONLINE_GAP = 20.0                     # „Jetzt prüfen“ darf OBI nicht im Sekundentakt abfragen
 MIN_MARKET_GAP = 60.0
 ONLINE_CONFIRM_SECONDS = 3.0              # Gegenprobe vor dem Online-Alarm
+PDP_FRESH_SECONDS = 180.0                 # so lange gilt die Produktseite gegenüber der Suche
 ACTIVE_AFTER = timedelta(minutes=30)      # „wieder online“ erst nach so langer Offline-Zeit melden
-FULL_SWEEP_GAP = timedelta(hours=1)       # ganz Deutschland auf einmal höchstens so oft pro Artikel
+FULL_SWEEP_GAP = timedelta(hours=1)
+NEAR_MEMORY = timedelta(minutes=20)       # kein zweiter „Jetzt auch im Umkreis“-Alarm nach kurzem Aussetzer       # ganz Deutschland auf einmal höchstens so oft pro Artikel
 LOGIN_REFRESH = timedelta(hours=12)       # OBI-Anmeldung im Browser frisch halten
 LOGIN_FIRST_DELAY = 600                   # erstes Auffrischen 10 Min. nach dem Start
 LOGIN_MAX_FAILS = 2                       # danach kein Auffrischen mehr bis zum Neustart (Kontosperre)
@@ -163,7 +166,8 @@ class Tracker:
         self._held: dict[int, int] = {}
         self._offline: dict[str, datetime] = {}      # Artikel seit … offline (Marktabfrage HTTP 404/503)
         self._full_sweep_at: dict[str, datetime] = {}  # letzte Komplettsuche ganz Deutschland
-        self._down_pending: dict[int, str] = {}      # Online-Wechsel wartet auf Bestätigung der nächsten Runde
+        self._pdp_state: dict[int, tuple[OnlineState, float]] = {}  # letzter Stand der Produktseite
+        self._near_seen: dict[int, datetime] = {}    # zuletzt Bestand im Umkreis gespeichert
         self._home_ids: dict[str, set[str]] = {}     # Märkte aus der Heim-PLZ-Abfrage (für die Gegenprobe)
         self._activated: set[str] = set()            # online gesehen: von offline auf aktiv gewechselt
         self._online_rounds = 0
@@ -435,25 +439,32 @@ class Tracker:
                     continue
                 obs, raw = again[p["id"]]
             if self._hold_change(p["id"], prev, obs):
-                # Wechsel (außer zu „bestellbar“) erst übernehmen, wenn die nächste Runde – die andere
-                # Seite – ihn bestätigt. Such- und Produktseite sind sich oft uneinig (die Suche kennt
-                # z. B. kein „offline“): sonst ginge der Zustand alle 30 Sekunden hin und her
+                # Such- und Produktseite sind sich oft uneinig (die Suche kennt z. B. kein „offline“):
+                # Zustand aus beiden zusammen, sonst ginge er alle 30 Sekunden hin und her
                 self.db.save_status(p["id"], last_check=now_iso(), last_error=None)
                 await self.publish(p["id"])
                 continue
             await self._apply_online(p, prev, obs, raw)
 
     def _hold_change(self, pid: int, prev: dict, obs: OnlineObservation) -> bool:
-        before = prev.get("online_state")
-        if obs.state in (OnlineState.BESTELLBAR, OnlineState.UNBEKANNT) \
-                or before in (None, OnlineState.UNBEKANNT.value) or before == obs.state.value:
-            self._down_pending.pop(pid, None)
+        """True: diese Beobachtung der Suchseite nicht übernehmen.
+
+        Die Produktseite ist maßgeblich (die Suche kann hinterherhinken und kennt kein „offline“).
+        Sagt die Suche etwas anderes als die Produktseite vor höchstens 3 Minuten, gilt die
+        Produktseite. Unlesbare Runden ändern nichts.
+        """
+        if obs.state == OnlineState.UNBEKANNT:
+            return False  # eigener Weg in _apply_online (Stand behalten)
+        now = time.monotonic()
+        if obs.source.startswith("pdp"):
+            self._pdp_state[pid] = (obs.state, now)
             return False
-        if self._down_pending.get(pid) == obs.state.value:
-            del self._down_pending[pid]
-            return False
-        self._down_pending[pid] = obs.state.value
-        return True
+        pdp = self._pdp_state.get(pid)
+        if pdp and now - pdp[1] < PDP_FRESH_SECONDS:
+            return pdp[0] != obs.state
+        # nach einem Neustart: „offline“ erst beenden, wenn die Produktseite es sagt
+        return (prev.get("online_state") == OnlineState.SEITE_OFFLINE.value
+                and "pdp" in self.online_modes)
 
     async def _apply_online(self, p: dict, prev: dict, obs: OnlineObservation, raw: str) -> None:
         pid = p["id"]
@@ -637,17 +648,24 @@ class Tracker:
         far_ids = {s["id"] for s in far}
         batches += _chunks(far)[:MAX_FAR_QUERIES]
         far_seen: dict[str, int] = {}
+        def sweep_lost() -> None:  # Sperre mitten in der Suche: nicht abgefragter Teil kommt später dran
+            if article in self._far_rewind:
+                self._far_pos[article] = self._far_rewind[article]
+            if just_active:
+                self._activated.add(article)
+                self._full_sweep_at.pop(article, None)
+
         for n, batch in enumerate(batches, 1):
             if self.is_blocked():  # die andere Schleife hat eine Sperre erkannt
                 complete = False
+                sweep_lost()
                 break
             await asyncio.sleep(random.uniform(*self.query_pause))  # Abrufe nicht bündeln
             try:
                 qty, raws[f"maerkte-{n}"] = await self.client.stock_by_stores(article, [s["id"] for s in batch])
             except FetchError as err:
                 if err.blocked:
-                    if article in self._far_rewind:  # nicht abgefragter Teil kommt nächstes Mal dran
-                        self._far_pos[article] = self._far_rewind[article]
+                    sweep_lost()
                     raise
                 _LOG.warning("Marktbestand Paket %s: %s", n, err)
                 complete = False
@@ -661,8 +679,11 @@ class Tracker:
                 if s["id"] not in qty:
                     # Markt fehlt in der Antwort: Bestand unbekannt, nicht 0. Weit weg zählt das nur bei
                     # Fundorten – sonst bliebe jede Runde „unvollständig“, wenn OBI Märkte weglässt
-                    if s["id"] not in far_ids or s["id"] in self._far_stock.get(article, {}):
+                    if s["id"] not in far_ids:
                         complete = False
+                    elif s["id"] in self._far_stock.get(article, {}):
+                        complete = False
+                        far_seen[s["id"]] = 0  # zählt fürs Vergessen, sonst bliebe es ewig „unvollständig“
                     continue
                 if s["id"] in far_ids:
                     far_seen[s["id"]] = qty[s["id"]]
@@ -792,6 +813,7 @@ class Tracker:
         if just_active:
             _LOG.info("Artikel %s wieder aktiv – prüfe ganz Deutschland", article)
             self._far_pos[article] = 0
+            self._far_rewind[article] = 0
             return far
         known = self._far_stock.get(article, {})
         batches = _chunks(far)
@@ -842,12 +864,19 @@ class Tracker:
             prev = self.db.status(p["id"])
             available = obs.available_within(self.alarm_radius())
             # neu im Umkreis, während weit weg schon Bestand gemeldet war: eigener Alarm
-            near_new = bool(self._near(available)) and not self._prev_near(prev)
+            near_new = bool(self._near(available)) and not self._near_before(p["id"], prev)
             if available and (not prev.get("market_available") or near_new):
                 # Gegenprobe nur für die gemeldeten Märkte (1–2 Abfragen statt einer ganzen Runde)
                 await asyncio.sleep(self.s.confirm_delay_seconds)
                 if self.nearby_stores() or self.nationwide_on():
-                    confirmed = await self._recheck(p["article"], available)
+                    # war weit weg schon Bestand bestätigt: nur die neuen Märkte im Umkreis gegenprüfen,
+                    # ein Aussetzer darf den bestätigten Fernbestand nicht auf „ausverkauft“ setzen
+                    already = bool(prev.get("market_available"))
+                    check = self._near(available) if already else available
+                    confirmed = await self._recheck(p["article"], check)
+                    if confirmed is not None and already:
+                        confirmed = sorted([x for x in available if x not in check] + confirmed,
+                                           key=lambda x: x.distance_km or 0)
                     if confirmed is not None:
                         # nicht bestätigte Märkte auch nicht speichern (Sensor und Liste)
                         ok_ids = {c.store_id for c in confirmed}
@@ -887,8 +916,14 @@ class Tracker:
         return [s for s in available if s.distance_km is not None and s.distance_km <= self.s.radius_km]
 
     def _prev_near(self, prev: dict) -> bool:
-        return any((st.get("qty") or 0) > 0 and st.get("km") is not None and st["km"] <= self.s.radius_km
+        return any((st.get("qty") or 0) > 0 and st.get("reservable") is not False
+                   and st.get("km") is not None and st["km"] <= self.s.radius_km
                    for st in prev.get("stores") or [])
+
+    def _near_before(self, pid: int, prev: dict) -> bool:
+        """Im Umkreis war schon Bestand – auch wenn OBI den Markt eine Runde lang weggelassen hat."""
+        seen = self._near_seen.get(pid)
+        return self._prev_near(prev) or (seen is not None and datetime.now(timezone.utc) - seen < NEAR_MEMORY)
 
     async def _apply_market(
         self, p: dict, prev: dict, obs: StoreObservation, available: list, raw: str,
@@ -910,6 +945,9 @@ class Tracker:
         if changed:
             updates["market_since"] = now_iso()
         self.db.save_status(pid, **updates)
+        near_before = self._near_before(pid, prev)
+        if self._near(available):
+            self._near_seen[pid] = datetime.now(timezone.utc)
         if changed:
             title = (
                 f"Im Markt verfügbar: {available[0].name}" if now_avail
@@ -923,7 +961,7 @@ class Tracker:
             self._snapshot(p["article"], f"market-{'ja' if now_avail else 'nein'}", raw, "json")
             if now_avail:
                 await self._alarm_market(self.db.product(pid) or p, available)
-        elif now_avail and self._near(available) and not self._prev_near(prev):
+        elif now_avail and self._near(available) and not near_before:
             # Bestand weit weg war schon gemeldet, jetzt auch im Umkreis: das zählt (näher, reservierbar)
             near = self._near(available)
             self.db.add_event(pid, "market", f"Jetzt auch im Umkreis: {near[0].name}", {

@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.8.1
+
+Zweite Prüfung über die Korrekturen von 0.8.0.
+
+- **Online:** Die Produktseite ist jetzt maßgeblich. Sagt die Suchseite etwas anderes als die Produktseite vor höchstens 3 Minuten, gilt die Produktseite. Vorher konnte der Zustand nach einem Ausverkauf mit offline gegangener Seite auf „bestellbar“ hängen bleiben, und der Alarm beim nächsten Nachschub wäre ausgeblieben. Nach einem Neustart beendet erst die Produktseite den Zustand „offline“.
+- **Bestand im Umkreis nach Fernbestand:** Die Gegenprobe prüft nur die neuen Märkte im Umkreis. Ein Aussetzer setzt den schon bestätigten Fernbestand nicht mehr auf „ausverkauft“, also kein zweiter lauter Alarm. Lässt OBI den Markt eine Runde lang weg, kommt „Jetzt auch im Umkreis“ nicht noch einmal (20 Minuten Gedächtnis).
+- **Sperre während der Komplettsuche:** Die Suche über ganz Deutschland wird nachgeholt, statt verloren zu gehen.
+- **Fernmärkte:** Ein Fundort, den OBI nicht mehr in der Antwort liefert, wird nach 5 Runden vergessen; vorher blieb jede Runde „unvollständig“.
+- **Oberfläche:** Unter der Marktliste steht jetzt, wie viele Märkte in ganz Deutschland zusätzlich geprüft werden. Sie erscheinen in der Liste nur, wenn sie Bestand haben.
+
 ## 0.8.0
 
 So schnell wie möglich auf dem neuesten Stand, ohne die Abfragen zu bündeln.
