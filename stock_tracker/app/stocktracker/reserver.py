@@ -80,6 +80,7 @@ CART_COUNT = re.compile(r"(\d+)\s+Artikel\s+zur\s+(Abholung|Lieferung)", re.I)
 CART_EMPTY = re.compile(r"warenkorb ist (noch )?leer", re.I)
 KEEP_SHOT_RUNS = 20  # ältere Bildschirmfoto-Ordner werden gelöscht (Speicher, Backups, Datenschutz)
 KEEP_SHOT_DAYS = 30
+KEEP_LOGIN_RUNS = 5  # Anmelde-Läufe (Test, Auffrischen) getrennt gezählt
 # Hinweise der Kasse, wenn ein Pflichtfeld fehlt (z. B. Telefonnummer im Konto nicht hinterlegt)
 CHECKOUT_ERROR = re.compile(
     r"[^\n]*(bitte (gib|wähle|fülle|trage|überprüfe)|pflichtfeld|ist erforderlich|ungültig|fehlt)[^\n]*", re.I)
@@ -163,9 +164,21 @@ class Reserver:
         return await self._guarded(product, StoreStock("online", "Online-Warenkorb", 0), False,
                                    max(1, min(int(quantity), 5)), mode="cart")
 
-    async def login_test(self) -> dict[str, Any]:
-        """Nur anmelden (nichts in den Warenkorb). Die Anmeldung bleibt im Browserprofil gespeichert."""
-        return await self._guarded({"article": "login"}, StoreStock("-", "Anmeldung", 0), True, 1, mode="login")
+    async def login_test(self, keep_shots: bool = True) -> dict[str, Any]:
+        """Nur anmelden (nichts in den Warenkorb). Die Anmeldung bleibt im Browserprofil gespeichert.
+
+        ``keep_shots=False`` (regelmäßiges Auffrischen): Fotos nur bei Fehlern behalten, damit sie
+        nicht die Fotos echter Reservierungen verdrängen.
+        """
+        res = await self._guarded({"article": "login"}, StoreStock("-", "Anmeldung", 0), True, 1, mode="login")
+        if not keep_shots and res.get("result") == "login_ok" and res.get("shots_dir"):
+            import shutil
+
+            folder = Path(res["shots_dir"])
+            if folder.resolve().parent == self.shots_root.resolve():
+                shutil.rmtree(folder, ignore_errors=True)
+            res["shots_dir"] = None
+        return res
 
     def _prune_shots(self) -> None:
         """Nur die letzten Läufe behalten (Ordnernamen beginnen mit Datum und Uhrzeit)."""
@@ -175,7 +188,12 @@ class Reserver:
 
         runs = sorted(d for d in self.shots_root.iterdir() if d.is_dir())
         cutoff = time.time() - KEEP_SHOT_DAYS * 86400
-        for old in runs[:-KEEP_SHOT_RUNS] + [d for d in runs[-KEEP_SHOT_RUNS:] if d.stat().st_mtime < cutoff]:
+        # Anmelde-Läufe zählen getrennt: das Auffrischen alle 12 h darf keine Reservierungsfotos verdrängen
+        logins = [d for d in runs if "_login_" in d.name]
+        real = [d for d in runs if "_login_" not in d.name]
+        old_runs = real[:-KEEP_SHOT_RUNS] + logins[:-KEEP_LOGIN_RUNS]
+        old_runs += [d for d in runs if d not in old_runs and d.stat().st_mtime < cutoff]
+        for old in old_runs:
             shutil.rmtree(old, ignore_errors=True)
 
     async def _guarded(self, product: dict, store: StoreStock, dry_run: bool, qty: int, mode: str) -> dict:
@@ -247,7 +265,7 @@ class _Run:
         """Zugangsdaten nie in Meldungen, Schritten oder Protokoll."""
         for secret in (self.o.s.obi_email, self.o.s.obi_password):
             if secret and len(secret) >= 4:
-                text = text.replace(secret, "***")
+                text = re.sub(re.escape(secret), "***", text, flags=re.IGNORECASE)
         return text
 
     def scrub(self, res: dict[str, Any]) -> dict[str, Any]:

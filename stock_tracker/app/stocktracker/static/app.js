@@ -161,7 +161,7 @@
           <div class="rows">
             ${stores.length ? stores.slice(0, 8).map((x) => `
               <div class="row">
-                <div class="r-main"><div class="r-name">${esc(x.name)}</div><div class="r-sub">${x.km != null ? num(x.km) + " km" : x.ref_km != null ? `${num(x.ref_km)} km von ${esc(x.ref_plz)}` : "Entfernung unbekannt"}</div></div>
+                <div class="r-main"><div class="r-name">${esc(x.name)}</div><div class="r-sub">${x.km != null ? num(x.km) + " km" + (x.km > data.settings.radius_km ? " · außerhalb des Umkreises" : "") : x.ref_km != null ? `${num(x.ref_km)} km von ${esc(x.ref_plz)}` : "Entfernung unbekannt"}</div></div>
                 <span class="r-val ${x.qty > 0 ? "" : "muted"}">${x.qty > 0 ? x.qty + " Stück" : "0"}</span>
               </div>`).join("") + (stores.length > 8 ? `<p class="empty">+ ${stores.length - 8} weitere Märkte</p>` : "")
               : `<p class="empty">${st.last_market_check ? "OBI meldet den Artikel gerade in keinem Markt – normal, solange er bei OBI offline ist. Sobald er auftaucht, kommt der Alarm." : "Noch keine Marktdaten."}</p>`}
@@ -211,10 +211,12 @@
       <div class="card wide">
         <p class="list-title"><span>Einstellungen</span><span>in der Add-on-Konfiguration</span></p>
         <div class="chips">
-          <span class="chip on">Tag ${esc(s.day_start)}–${esc(s.day_end)}: alle ${s.day_interval_seconds} s</span>
-          <span class="chip on">Nachts: alle ${Math.round(s.night_interval_seconds / 60)} Min.</span>
+          <span class="chip on">Online tags ${esc(s.day_start)}–${esc(s.day_end)}: alle ${s.day_interval_seconds} s</span>
+          <span class="chip on">Online nachts: alle ${s.night_interval_seconds < 120 ? s.night_interval_seconds + " s" : Math.round(s.night_interval_seconds / 60) + " Min."}</span>
           <span class="chip ${s.market_stock_enabled ? "on" : ""}">Marktbestand ${s.market_stock_enabled ? `alle ${Math.round(s.market_interval_seconds / 60)} Min. · ${s.radius_km} km` : "aus"}</span>
           ${s.market_stock_enabled && s.auto_stores ? `<span class="chip ${data.store_dir.stores_in_radius ? "on" : ""}">${data.store_dir.loaded_at ? (data.store_dir.home_known ? `${data.store_dir.stores_in_radius} Märkte im Umkreis` : "PLZ unbekannt – nur Heim-PLZ") : "Marktliste wird geladen"}</span>` : ""}
+          ${s.market_stock_enabled && s.nationwide ? `<span class="chip ${data.nationwide ? "on" : ""}">${data.nationwide ? `Ganz Deutschland: ${data.store_dir.stores_total} Märkte, komplett alle ${s.nationwide_interval_minutes} Min. (nachts ${2 * s.nationwide_interval_minutes})${s.nationwide_reserve ? "" : " (nur Alarm)"}` : "Ganz Deutschland: wartet auf Marktliste"}</span>` : ""}
+          ${data.login_ok_at ? `<span class="chip on">OBI angemeldet (geprüft ${esc(ago(data.login_ok_at))})</span>` : ""}
           <span class="chip ${s.proxy_set ? "on" : ""}">${s.proxy_set ? "über Proxy" : "direkt, ohne Proxy"}</span>
           <span class="chip on">Pause bei Sperre: ${s.block_pause_minutes} Min.</span>
           <span class="chip ${s.notify_service ? "on" : ""}">${s.notify_service ? "notify." + esc(s.notify_service) : "kein Notify-Dienst"}</span>

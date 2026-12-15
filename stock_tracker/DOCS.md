@@ -16,12 +16,14 @@
 
 | Was | Quelle | Wie oft (Standard) |
 |---|---|---|
-| Online bestellbar | Produktkachel auf der OBI-Suchseite | tagsüber jede Minute, nachts alle 10 Min. |
-| Ersatz, falls die Kachel fehlt | Produktseite (503/404 = „Produktseite offline“) | wie oben |
-| Marktbestand im Umkreis | OBIs Verfügbarkeitsabfrage mit deiner PLZ und Bestand nach Marktnummern (alle Märkte im Umkreis) | tagsüber alle 5 Min. |
+| Online bestellbar | abwechselnd Produktkachel auf der OBI-Suchseite und Produktseite (503/404 = „Produktseite offline“), jeweils die andere als Ersatz | tagsüber alle 30 s, nachts alle 2 Min. |
+| Marktbestand im Umkreis | OBIs Verfügbarkeitsabfrage mit deiner PLZ und Bestand nach Marktnummern (alle Märkte im Umkreis) | tagsüber alle 3 Min., nachts alle 6 Min. |
+| Ganz Deutschland | Bestand nach Marktnummern, rollierend | in 20 Min. einmal komplett (nachts 40), sofort komplett, wenn der Artikel wieder aktiv wird |
 | Marktliste | OBIs Marktverzeichnis | einmal pro Woche |
+| OBI-Anmeldung | Anmeldung im Browser auffrischen (nur mit Auto-Reservierung oder Online-Warenkorb) | alle 12 Stunden; nach 2 Fehlschlägen Pause bis zum Neustart (Schutz vor Kontosperre) |
 
-* Vor jedem Alarm wird nach 15 Sekunden **noch einmal geprüft**, damit eine kurz falsch geladene Seite keinen Fehlalarm auslöst.
+* Vor einem **Online-Alarm** prüft das Add-on dieselbe Seite nach 3 Sekunden noch einmal. Vor einem **Markt-Alarm** fragt es nach 15 Sekunden genau die gemeldeten Märkte noch einmal ab (1–2 Abfragen). So löst eine kurz falsch geladene Seite keinen Fehlalarm aus.
+* **Vorwarnung:** Springt die Produktseite nach mindestens 30 Minuten „offline“ (HTTP 503) wieder auf aktiv, kommt ein **leiser** Push „Seite wieder online“. Dann ist Nachschub wahrscheinlich, und das Add-on prüft sofort ganz Deutschland.
 * Bei normalen Fehlern (z. B. Zeitüberschreitung) wird das Intervall automatisch **verdoppelt**, bis maximal 30 Minuten.
 * Findet das Add-on länger als 60 Minuten keinen gültigen Status, kommt die Warnung **„Tracker blind“**.
 * Bei jeder Änderung wird ein **Beleg** (Seitenkopie) unter `/data/snapshots` gespeichert. Die Oberfläche zeigt, wie viele Minuten ein Artikel jeweils verfügbar war.
@@ -31,7 +33,8 @@ Hinweis zum Marktbestand: OBI sperrt diese Abfrage in seiner `robots.txt` für B
 ## Schutz vor einer Sperre deiner IP
 
 * **Sperr-Erkennung:** Antwortet OBI mit 401, 403 oder 429, mit seiner Seite „Access blocked“ (Fehlercode `OBI-WAF-…`), mit einer leeren 404 auf der Suchseite oder mit einer Captcha-Seite, stoppt das Add-on sofort **alle** Abfragen für die eingestellte Pause (Standard 60 Minuten). Du bekommst einen Push, und noch einen, sobald es wieder läuft. Danach versucht es genau eine Abfrage; ist die wieder gesperrt, folgt die nächste Pause ohne weiteren Push.
-* **Zurückhaltende Intervalle:** Online-Status über die erlaubte Suchseite jede Minute, die für Bots gesperrte Marktbestands-Abfrage nur alle 5 Minuten. Auch „Jetzt prüfen“ fragt höchstens alle 20 Sekunden (Markt: 60 Sekunden).
+* **Gleichmäßig statt gebündelt:** Online wechseln sich Suchseite und Produktseite ab, jede Seite ist also nur jede Minute dran. Ganz Deutschland wird nicht auf einmal, sondern verteilt auf die Marktrunden abgefragt. Ist ein Artikel bei OBI offline, kostet eine Marktrunde nur eine Abfrage. Auch „Jetzt prüfen“ fragt höchstens alle 20 Sekunden (Markt: 60 Sekunden).
+* **Menge (live gemessen, Midea aktiv, Köln 100 km):** pro Produkt tagsüber rund 120 Online-Abfragen und 200–240 Markt-Abfragen pro Stunde, nachts gut ein Drittel davon (online ein Viertel, Märkte die Hälfte). Ist der Artikel offline, fallen die Markt-Abfragen auf 20 pro Stunde. Wem das zu viel ist: **Online-Prüfung tagsüber** auf 60 s, **Ganz Deutschland komplett alle** auf 40 Min.
 * **VPN meist keine Lösung:** OBI sperrt Rechenzentrums-Adressen von sich aus (Seite „Access blocked“, Fehlercode `OBI-WAF-HOSTING`). Das trifft die meisten VPN-Anbieter, Cloud-Server und günstige Proxys, auch ohne dass du viele Abfragen schickst. Am zuverlässigsten läuft das Add-on über deinen normalen Heimanschluss.
 * **Proxy (optional):** Unter **Proxy** kannst du einen SOCKS5- oder HTTP-Proxy eintragen. Sinnvoll ist das nur mit einer privaten Anschluss-IP (z. B. ein zweiter Anschluss oder ein „Residential“-Proxy); einen VPN-Proxy blockt OBI wie oben beschrieben (`socks5://benutzer:passwort@host:1080`). Dann laufen nur die Abfragen des Trackers darüber, nicht dein restliches Internet. Der Browser für die Reservierung kann SOCKS5 nicht mit Benutzername/Passwort nutzen und läuft in dem Fall direkt; ein HTTP-Proxy mit Login funktioniert für beides.
 * **Falls es doch passiert:** Zum Bestellen das Handy über mobile Daten nutzen (andere IP). Bei den meisten Anschlüssen bringt ein Neuverbinden des Routers eine neue IP (Fritz!Box: Internet → Online-Monitor → Neu verbinden).
@@ -66,7 +69,18 @@ Reserviert wird im **nächstgelegenen** Markt mit genug Bestand. Für weiter ent
 
 **Weitere Postleitzahlen** brauchst du nur, wenn du **Alle Märkte im Umkreis** ausschaltest. Dann gilt wieder: pro PLZ nur die 12 nächsten Märkte.
 
-Reservierte Ware holst du **im Markt** ab, OBI liefert sie nicht nach Hause. Stell den Umkreis deshalb so ein, wie weit du wirklich fahren würdest.
+Reservierte Ware holst du **im Markt** ab, OBI liefert sie nicht nach Hause.
+
+## Ganz Deutschland
+
+OBI hat keine Abfrage „irgendwo vorrätig?“ (live geprüft). Mit **Ganz Deutschland** (Standard: an) prüft das Add-on deshalb zusätzlich alle Märkte außerhalb des Umkreises:
+
+* **rollierend:** pro Marktrunde ein Teil, sodass alle rund 300 übrigen Märkte in **20 Minuten** einmal dran sind (nachts 40; weil jede Runde selbst etwa eine halbe Minute dauert, real eher 25 bzw. 45). Pro Runde sind das etwa 5 zusätzliche Abfragen.
+* **sofort komplett**, wenn der Artikel bei OBI nach mindestens 30 Minuten offline wieder aktiv wird (live: 38 Abfragen in 90 Sekunden). Dann ist Nachschub am wahrscheinlichsten. Höchstens einmal pro Stunde, ein kurzer Aussetzer von OBI löst das nicht aus.
+* **Fundorte:** Märkte, in denen Bestand gemeldet wurde, fragt das Add-on danach in jeder Runde mit ab (die 10 nächsten, eine Abfrage). So merkt es schnell, wenn sie leer sind oder wieder etwas da ist.
+* Ist der Artikel offline, wird nichts davon abgefragt.
+
+Der Alarm ist auch für weit entfernte Märkte laut und nennt die Entfernung („Außerhalb deines Umkreises“). Mit **Auch weit weg reservieren** (Standard: an) reserviert die Automatik im nächsten Markt mit Bestand, egal wo. Ausgeschaltet gibt es für Märkte außerhalb des Umkreises nur den Alarm. Bedenke die Fahrt: OBI hält reservierte Ware 3 Werktage. Pro Produkt gibt es nur eine automatische Reservierung. Taucht später Bestand **in deinem Umkreis** auf, kommt ein eigener lauter Alarm („Jetzt auch im Umkreis“). War weit weg schon reserviert, buchst du selbst um; war es nur ein Alarm (weit weg aus), reserviert die Automatik jetzt im Umkreis. Für 2 Stück fährt die Automatik nur innerhalb deines Umkreises zu einem weiteren Markt; sonst nimmt sie lieber 1 Stück im nächsten Markt.
 
 ## Mehrere Stück bei gutem Preis
 

@@ -71,6 +71,7 @@ class StoreObservation:
     ok: bool = True
     evidence: str = ""
     complete: bool = True  # False: einzelne Abfragen fehlgeschlagen – fehlende Märkte heißen nicht „0 Stück“
+    offline: bool = False  # OBI antwortet mit HTTP 404/503: Artikel deaktiviert (leere Liste heißt das nicht)
 
     def within(self, radius_km: float, include_unknown: bool = False) -> list[StoreStock]:
         """Märkte im Umkreis. Ohne bekannte Entfernung nur zur Anzeige (include_unknown), nie für Alarm

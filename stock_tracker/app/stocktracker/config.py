@@ -14,12 +14,15 @@ class Settings:
     extra_postal_codes: list = field(default_factory=list)
     auto_stores: bool = True
     radius_km: int = 100
+    nationwide: bool = True               # Märkte außerhalb des Umkreises (ganz Deutschland) seltener prüfen
+    nationwide_interval_minutes: int = 20
+    nationwide_reserve: bool = True       # Auto-Reservierung auch außerhalb des Umkreises
     market_stock_enabled: bool = True
     day_start: str = "07:00"
     day_end: str = "22:00"
-    day_interval_seconds: int = 60
-    night_interval_seconds: int = 600
-    market_interval_seconds: int = 300
+    day_interval_seconds: int = 30
+    night_interval_seconds: int = 120
+    market_interval_seconds: int = 180
     confirm_delay_seconds: int = 15
     blind_alert_minutes: int = 60
     block_pause_minutes: int = 60
@@ -80,6 +83,9 @@ class Settings:
             "extra_postal_codes_count": len(self.postal_codes()) - (1 if self.postal_code else 0),
             "auto_stores": self.auto_stores,
             "radius_km": self.radius_km,
+            "nationwide": self.nationwide,
+            "nationwide_interval_minutes": self.nationwide_interval_minutes,
+            "nationwide_reserve": self.nationwide_reserve,
             "market_stock_enabled": self.market_stock_enabled,
             "day_start": self.day_start,
             "day_end": self.day_end,

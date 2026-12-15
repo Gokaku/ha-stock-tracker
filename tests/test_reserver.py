@@ -196,7 +196,7 @@ def shop(variant: str) -> web.Application:
 
 
 async def run(tmp_path: Path, variant: str, dry_run: bool, quantity: int = 1,
-              settings: Settings | None = None, login_test: bool = False, cart: bool = False) -> tuple[dict, dict]:
+              settings: Settings | None = None, login_test: bool | str = False, cart: bool = False) -> tuple[dict, dict]:
     from stocktracker.reserver import Reserver
 
     os.environ["STOCKTRACKER_CHROMIUM"] = CHROMIUM
@@ -207,7 +207,7 @@ async def run(tmp_path: Path, variant: str, dry_run: bool, quantity: int = 1,
         base = str(server.make_url("")).rstrip("/")
         r = Reserver(settings or Settings(), tmp_path, base_url=base)
         if login_test:
-            return await r.login_test(), app[STATE_KEY]
+            return await r.login_test(keep_shots=login_test != "quiet"), app[STATE_KEY]
         product = {"article": "1", "name": "Midea PortaSplit", "url": f"{base}/p/1/x"}
         if cart:
             return await r.prepare_cart(product, quantity=quantity), app[STATE_KEY]
@@ -311,6 +311,13 @@ async def test_login_test(tmp_path):
     res, state = await run(tmp_path, "ok", dry_run=True, settings=Settings(**CREDS), login_test=True)
     assert res["result"] == "login_ok", res
     assert state["logged_in"] and state["cart"] == 0
+
+
+async def test_login_refresh_keeps_no_photos(tmp_path):
+    """Regelmäßiges Auffrischen soll die Fotos echter Reservierungen nicht verdrängen."""
+    res, state = await run(tmp_path, "ok", dry_run=True, settings=Settings(**CREDS), login_test="quiet")
+    assert res["result"] == "login_ok" and res["shots_dir"] is None, res
+    assert not any((tmp_path / "reservations").iterdir())
 
 
 async def test_login_test_wrong_password(tmp_path):
@@ -508,3 +515,23 @@ def test_secrets_are_scrubbed(tmp_path):
     res = run_.scrub({"message": "Fehler bei test@example.org mit geheim", "steps": ["geheim"]})
     assert "test@example.org" not in res["message"] and "geheim" not in res["message"]
     assert res["steps"] == ["***"]
+
+
+def test_login_runs_do_not_push_out_reservation_photos(tmp_path):
+    from stocktracker.reserver import KEEP_LOGIN_RUNS, KEEP_SHOT_RUNS, Reserver
+    r = Reserver(Settings(), tmp_path)
+    for i in range(KEEP_SHOT_RUNS):
+        (r.shots_root / f"20261201-{i:06d}_8620890_240").mkdir()
+    for i in range(KEEP_LOGIN_RUNS + 3):
+        (r.shots_root / f"20261202-{i:06d}_login_-").mkdir()
+    r._prune_shots()
+    names = [d.name for d in r.shots_root.iterdir()]
+    assert len([n for n in names if "_login_" not in n]) == KEEP_SHOT_RUNS
+    assert len([n for n in names if "_login_" in n]) == KEEP_LOGIN_RUNS
+
+
+def test_credentials_scrubbed_in_any_case(tmp_path):
+    from stocktracker.reserver import Reserver, _Run
+    r = Reserver(Settings(obi_email="a@example.org", obi_password="pw-1234"), tmp_path)
+    run = _Run(r, {"article": "1"}, StoreStock("1", "x", 0), True, tmp_path)
+    assert run.scrub_text("Konto A@Example.ORG / PW-1234 unbekannt") == "Konto *** / *** unbekannt"

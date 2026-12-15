@@ -16,16 +16,24 @@ def at(h, m=0):
 
 
 def test_next_delay_day_night_and_jitter():
-    s = Settings()
+    s = Settings(day_interval_seconds=60, night_interval_seconds=600, market_interval_seconds=300)
     assert next_delay(s, at(12), 0, rng=lambda: 0.5) == pytest.approx(60)
     assert next_delay(s, at(3), 0, rng=lambda: 0.5) == pytest.approx(600)
     assert next_delay(s, at(12), 0, rng=lambda: 0.0) == pytest.approx(51)
     assert next_delay(s, at(12), 0, rng=lambda: 1.0) == pytest.approx(69)
     assert next_delay(s, at(12), 0, rng=lambda: 0.5, market=True) == pytest.approx(300)
+    assert next_delay(s, at(3), 0, rng=lambda: 0.5, market=True) == pytest.approx(600)  # nachts halb so oft
+
+
+def test_new_defaults_are_faster():
+    s = Settings()
+    assert next_delay(s, at(12), 0, rng=lambda: 0.5) == pytest.approx(30)
+    assert next_delay(s, at(3), 0, rng=lambda: 0.5) == pytest.approx(120)
+    assert next_delay(s, at(12), 0, rng=lambda: 0.5, market=True) == pytest.approx(180)
 
 
 def test_next_delay_backoff_capped():
-    s = Settings()
+    s = Settings(day_interval_seconds=60)
     assert next_delay(s, at(12), 1, rng=lambda: 0.5) == pytest.approx(120)
     assert next_delay(s, at(12), 3, rng=lambda: 0.5) == pytest.approx(480)
     assert next_delay(s, at(12), 20, rng=lambda: 0.5) == pytest.approx(1800)
@@ -100,6 +108,10 @@ class FakeReserver:
         self.carts = getattr(self, "carts", []) + [(product["article"], quantity)]
         return {"result": "cart_ok", "message": f"{quantity}× im Warenkorb", "shots_dir": "/tmp/x"}
 
+    async def login_test(self, keep_shots=True):
+        self.logins = getattr(self, "logins", 0) + 1
+        return getattr(self, "login_result", {"result": "login_ok", "message": "ok", "shots_dir": None})
+
 
 def obs(state, price=899.99):
     return {"8620890": OnlineObservation("8620890", state, price=price, name="Midea PortaSplit",
@@ -112,6 +124,8 @@ def env(tmp_path: Path):
     db = Storage(tmp_path / "t.db")
     client, notifier, reserver = FakeClient(), FakeNotifier(), FakeReserver()
     tr = Tracker(s, db, client, notifier, tmp_path, reserver=reserver)
+    tr.online_modes = ("search",)  # die Attrappe liefert die Suche; Wechsel siehe eigene Tests
+    tr.online_confirm_seconds = 0
     pid = db.add_product(article="8620890", search_query="portasplit")
     return tr, db, client, notifier, reserver, pid
 
@@ -136,9 +150,12 @@ async def test_online_alarm_only_on_confirmed_change(env):
     await tr.check_online()
     assert len(notifier.pushes) == 1
 
-    # wieder weg -> Verfügbarkeitsfenster wird gemessen
+    # wieder weg -> erst nach Bestätigung durch die nächste Runde übernommen
     client.tiles = [obs(OnlineState.NICHT_BESTELLBAR)]
     await tr.check_online()
+    assert db.status(pid)["online_state"] == "bestellbar"
+    await tr.check_online()
+    assert db.status(pid)["online_state"] == "nicht_bestellbar"
     windows = db.availability_windows(pid, "online")
     assert len(windows) == 1 and windows[0]["minutes"] is not None
 
@@ -356,7 +373,8 @@ async def test_unknown_keeps_last_state_and_no_second_alarm(env):
 
 async def test_flapping_alarm_cooldown(env):
     tr, db, client, notifier, _, pid = env
-    for state in (OnlineState.BESTELLBAR, OnlineState.NICHT_BESTELLBAR, OnlineState.BESTELLBAR):
+    for state in (OnlineState.BESTELLBAR, OnlineState.NICHT_BESTELLBAR, OnlineState.NICHT_BESTELLBAR,
+                  OnlineState.BESTELLBAR):
         client.tiles = [obs(state)]
         await tr.check_online()
     assert len(notifier.pushes) == 1
@@ -644,3 +662,127 @@ async def test_loop_survives_error_in_error_handler(env, monkeypatch):
     monkeypatch.setattr(tr.db, "add_event", broken_event)
     await tr._online_round()                     # darf nicht werfen
     assert tr.online_errors == 1
+
+
+# ------------------------------------------------------------ schneller Tracker (Dez. 2026)
+
+
+async def test_online_alternates_search_and_product_page(env):
+    tr, db, client, notifier, reserver, pid = env
+    tr.online_modes = ("search", "pdp")
+    pdp_calls = []
+    client.tiles = [obs(OnlineState.NICHT_BESTELLBAR)]
+    orig = client.product_page
+
+    async def product_page(article, url=None):
+        pdp_calls.append(article)
+        return OnlineObservation(article, OnlineState.NICHT_BESTELLBAR, source="pdp-nuxt", evidence="x"), "<html>"
+
+    client.product_page = product_page
+    for _ in range(4):
+        await tr.check_online()
+    assert client.search_calls == 2 and len(pdp_calls) == 2
+
+
+async def test_online_confirmation_uses_same_source(env):
+    """Die Suche kann der Produktseite hinterherhinken: Gegenprobe über dieselbe Seite."""
+    tr, db, client, notifier, reserver, pid = env
+    tr.online_modes = ("pdp",)
+    client.tiles = [obs(OnlineState.NICHT_BESTELLBAR)]  # veraltete Suche
+
+    async def product_page(article, url=None):
+        return OnlineObservation(article, OnlineState.BESTELLBAR, price=899.99, source="pdp-nuxt", evidence="x"), "<html>"
+
+    client.product_page = product_page
+    await tr.check_online()
+    assert db.status(pid)["online_state"] == "bestellbar" and len(notifier.pushes) == 1
+
+
+async def test_activation_notice_after_long_offline(env):
+    tr, db, client, notifier, reserver, pid = env
+    db.save_status(pid, online_state="seite_offline", online_since="2026-12-01T00:00:00+00:00")
+    client.tiles = [obs(OnlineState.NICHT_BESTELLBAR)]
+    await tr.check_online()
+    assert notifier.pushes == []                 # eine Seite allein reicht nicht (Suche kennt kein „offline“)
+    await tr.check_online()
+    assert len(notifier.pushes) == 1 and "wieder online" in notifier.pushes[0][0]
+    assert notifier.pushes[0][3] is False                       # leise
+    assert "8620890" in tr._activated and tr._wake_market.is_set()
+
+
+async def test_no_activation_notice_after_short_503(env):
+    """Ein kurzer 503 der Produktseite ist keine Freischaltung."""
+    from stocktracker.storage import now_iso
+    tr, db, client, notifier, reserver, pid = env
+    db.save_status(pid, online_state="seite_offline", online_since=now_iso())
+    client.tiles = [obs(OnlineState.NICHT_BESTELLBAR)]
+    await tr.check_online()
+    assert notifier.pushes == [] and not tr._activated
+
+
+async def test_login_refresh(env):
+    tr, db, client, notifier, reserver, pid = env
+    assert await tr.refresh_login() is None                     # kein Konto: nichts tun
+    tr.s.obi_email, tr.s.obi_password, tr.s.auto_reserve_enabled = "a@example.org", "pw-1234", True
+    await tr.refresh_login()
+    assert reserver.logins == 1 and tr.login_ok_at is not None
+    reserver.login_result = {"result": "error", "message": "Passwort falsch", "shots_dir": None}
+    await tr.refresh_login()
+    await tr.refresh_login()
+    assert len(notifier.pushes) == 1 and "Anmeldung" in notifier.pushes[0][0]  # nur einmal melden
+
+
+async def test_search_and_product_page_disagreeing_do_not_flap(env):
+    """Produktseite 503, Suche zeigt „nicht bestellbar“: Zustand bleibt, keine Ereignisflut, kein Push."""
+    tr, db, client, notifier, reserver, pid = env
+    tr.online_modes = ("search", "pdp")
+    db.save_status(pid, online_state="seite_offline", online_since="2026-12-01T00:00:00+00:00")
+    client.tiles = [obs(OnlineState.NICHT_BESTELLBAR)]
+    for _ in range(10):
+        await tr.check_online()
+    assert db.status(pid)["online_state"] == "seite_offline"
+    assert notifier.pushes == []
+    assert not [e for e in db.events(pid) if e["kind"] == "online"]
+
+
+async def test_stale_search_does_not_flap_bestellbar(env):
+    tr, db, client, notifier, reserver, pid = env
+    tr.online_modes = ("search", "pdp")
+    client.pdp = OnlineObservation("8620890", OnlineState.BESTELLBAR, price=899.99, source="pdp-json")
+    client.tiles = [obs(OnlineState.NICHT_BESTELLBAR)]     # Suche hinkt hinterher
+    for _ in range(20):
+        await tr.check_online()
+    assert len([x for x in notifier.pushes if x[3]]) == 1      # genau ein lauter Alarm
+    assert len([e for e in db.events(pid) if e["kind"] == "online"]) == 1
+
+
+async def test_unreadable_confirmation_means_no_alarm(env):
+    tr, db, client, notifier, reserver, pid = env
+    client.tiles = [obs(OnlineState.NICHT_BESTELLBAR)]
+    await tr.check_online()
+    client.pdp = OnlineObservation("8620890", OnlineState.UNBEKANNT, source="pdp-json", evidence="kaputt")
+    client.tiles = [obs(OnlineState.BESTELLBAR), {}]           # Gegenprobe: Kachel fehlt
+    await tr.check_online()
+    assert notifier.pushes == [] and db.status(pid)["online_state"] == "nicht_bestellbar"
+
+
+async def test_login_refresh_stops_after_failures(env):
+    tr, db, client, notifier, reserver, pid = env
+    tr.s.obi_email, tr.s.obi_password, tr.s.auto_reserve_enabled = "a@example.org", "pw-1234", True
+    reserver.login_result = {"result": "error", "message": "Passwort falsch", "shots_dir": None}
+    for _ in range(5):
+        await tr.refresh_login()
+    assert reserver.logins == 2                                  # danach Pause bis zum Neustart
+    reserver.login_result = {"result": "login_ok", "message": "ok", "shots_dir": None}
+    await tr.login_test()                                        # manuell geklappt: wieder an
+    await tr.refresh_login()
+    assert reserver.logins == 4 and tr.login_ok_at is not None
+
+
+async def test_login_refresh_stops_at_once_when_locked(env):
+    tr, db, client, notifier, reserver, pid = env
+    tr.s.obi_email, tr.s.obi_password, tr.s.auto_reserve_enabled = "a@example.org", "pw-1234", True
+    reserver.login_result = {"result": "error", "message": "Zu viele Versuche", "shots_dir": None}
+    for _ in range(3):
+        await tr.refresh_login()
+    assert reserver.logins == 1

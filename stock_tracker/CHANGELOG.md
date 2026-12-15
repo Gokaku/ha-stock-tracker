@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.8.0
+
+So schnell wie möglich auf dem neuesten Stand, ohne die Abfragen zu bündeln.
+
+- **Online alle 30 Sekunden** (bisher 60), nachts alle 2 Minuten (bisher 10). Suchseite und Produktseite wechseln sich ab, für OBI ist jede Seite also nur einmal pro Minute dran.
+- **Schnellere Gegenprobe:** online nach 3 Sekunden über dieselbe Seite (bisher 15 Sekunden). Bewusst nicht über die andere Seite, denn die Suche kann der Produktseite hinterherhinken und würde echte Treffer verwerfen. Im Markt werden nach 15 Sekunden nur die gemeldeten Märkte noch einmal abgefragt (1–2 Abfragen statt einer ganzen Runde).
+- **Vorwarnung „Seite wieder online“:** leiser Push, wenn die Produktseite nach mindestens 30 Minuten offline wieder erreichbar ist. Live gesehen: Die Midea ist seit Mitte Dezember wieder aktiv (899,99 €, noch nirgends vorrätig).
+- **Ganz Deutschland:** Alle rund 357 OBI-Märkte, rollierend in 20 Minuten einmal komplett und sofort komplett, wenn der Artikel wieder aktiv wird. Märkte mit Bestand werden in jeder Runde mitgeprüft. Lauter Alarm mit Entfernung. Auto-Reservierung auch weit weg, abschaltbar mit „Auch weit weg reservieren“.
+- **Märkte im Umkreis alle 3 Minuten** (bisher 5), nachts alle 6
+- **Offline wird am HTTP-Status erkannt.** Eine leere Marktliste heißt nicht mehr „offline“; OBI liefert für die Midea gerade eine leere Liste, obwohl sie aktiv ist.
+- **OBI-Anmeldung wird alle 12 Stunden aufgefrischt**, wenn Auto-Reservierung oder Online-Warenkorb an ist. Im Ernstfall muss sich das Add-on nicht erst anmelden. Klappt es nicht, kommt einmal ein Push. Fotos bleiben dabei nur bei Fehlern.
+- Oberfläche: Hinweise „Ganz Deutschland“ und „OBI angemeldet“; Märkte außerhalb des Umkreises sind markiert
+
+- Bestand **im Umkreis** löst einen eigenen Alarm (und die Reservierung) aus, auch wenn weit weg schon Bestand gemeldet war.
+- Für 2 Stück fährt die Automatik nur innerhalb des Umkreises zu einem weiteren Markt, nicht quer durch Deutschland.
+- Gegenprobe Markt: nicht bestätigter Bestand landet nicht mehr in Liste und Sensor. Fundorte weit weg bleiben nach einer leeren Abfrage noch einige Runden in der Prüfung (höchstens eine Abfrage extra pro Runde).
+- Komplettsuche ganz Deutschland nur nach mindestens 30 Minuten offline und höchstens einmal pro Stunde, nicht nach einem kurzen 503.
+- Auch bei sehr kleinem Umkreis läuft die Deutschland-Suche; Märkte im Umkreis über der Obergrenze von 120 kommen in die rollierende Suche.
+- Online: Ist die Gegenprobe unlesbar, gibt es keinen Alarm (nächste Runde noch einmal).
+- Jeder Online-Wechsel außer zu „bestellbar“ zählt erst, wenn die nächste Runde (andere Seite) ihn bestätigt. Sind sich Such- und Produktseite kurz uneinig, springt der Zustand nicht hin und her.
+- Anmelden: Nach 2 Fehlschlägen (oder sofort bei „gesperrt“/„zu viele Versuche“) versucht das Add-on es bis zum nächsten Neustart nicht mehr, damit OBI das Konto nicht sperrt. Anmelde-Fotos verdrängen keine Reservierungsfotos mehr. Zugangsdaten werden auch in anderer Groß-/Kleinschreibung aus Meldungen entfernt.
+
+**Wichtig nach dem Update:**
+- Home Assistant behält deine bisherigen Werte. Für das neue Tempo in der Konfiguration setzen: **Online-Prüfung tagsüber 30**, **nachts 120**, **Märkte im Umkreis 180**.
+- **Ganz Deutschland** und **Auch weit weg reservieren** sind ab jetzt an. Der Alarm kommt dann auch für weit entfernte Märkte laut (auch nachts), und die eine automatische Reservierung pro Produkt kann in einem weit entfernten Markt landen. Wer das nicht will: eins oder beide ausschalten.
+
 ## 0.7.5
 
 Großes Review (Reservierung, Tracker, Sicherheit) mit drei unabhängigen Prüfungen.
